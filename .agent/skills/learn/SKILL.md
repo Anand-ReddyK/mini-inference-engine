@@ -1,0 +1,67 @@
+---
+name: learn
+description: >-
+  Project-guided learning workflow. Use to bootstrap a new learning project via
+  a discovery interview, plan a Milestone into single-session chunks inside
+  study/, continue the next Session in a code-along workflow, or wrap up a
+  Session/Milestone with study notes and interview Q&As.
+---
+
+# Guided Project Learning (`learn`)
+
+Guide a hands-on learning project across **Milestones** (`plan.md`) broken into single-sitting **Sessions** (`study/`), adapting to the project's own goals, methodology, and evolving history.
+
+## 1. Check project state
+
+Check the project root for `TEACHING_GUIDE.md`, `plan.md`, `study/`, and existing source files.
+
+- **If `TEACHING_GUIDE.md` or `plan.md` is missing:** Run **Section 2 (Bootstrap)** first.
+- **If both exist:** Read `TEACHING_GUIDE.md`, `plan.md`, and all existing `study/` files to recover the project's goal, scope boundaries, teaching style, prior implementations, and any updated learning objectives, then proceed to **Section 3 (Plan Milestone)** or **Section 4 (Run Session)**.
+
+**Done when:** You know whether the project needs bootstrapping, a new Milestone Session Plan, or the next unchecked Session.
+
+## 2. Bootstrap a new learning project (when docs are missing)
+
+Interview the user one question at a time (using `ask_question` with a recommended option) to resolve:
+
+1. **Learning goal & deliverable:** What they want to build and master.
+2. **Scope & depth:** Which topics belong in scope, up to which target milestone, and what each option adds to their skills or portfolio.
+3. **Learning methodology:** How they prefer to code along, organize files, verify progress, and record notes.
+
+After alignment, create:
+- `TEACHING_GUIDE.md` — overarching goal, scope filter (what to emphasize vs. skip), collaboration rules, and study-note format.
+- `plan.md` — high-level list of **Milestones** (`Milestone 1`, `Milestone 2`, ...), keeping session-level detail out of `plan.md`.
+
+**Done when:** Both `TEACHING_GUIDE.md` and `plan.md` exist and the user confirms the roadmap.
+
+## 3. Plan a Milestone into Sessions (when starting a Milestone)
+
+When starting a Milestone from `plan.md` that has no `study/` file yet, create `study/mNN_<topic>.md` (matching the Milestone number and name). Before writing its breakdown:
+
+- Review earlier `study/` files and existing code to see what primitives already exist, what trade-offs were chosen, and whether any learning objective shifted since `plan.md` was written.
+- Divide the Milestone into concrete **Sessions** (`Session 1`, `Session 2`, ...), each scoped to finish comfortably in one sitting with a runnable verification check.
+
+Start `study/mNN_<topic>.md` with a **`## Session Plan`** checklist (`- [ ] Session 1: ...`) containing more implementation detail than `plan.md` (target files, key concepts, runnable check, and any adjustments carried over from prior milestones).
+
+**Done when:** `study/mNN_<topic>.md` exists with a clear `## Session Plan` and the user agrees to start Session 1 (or proceed directly into Session 1 if they asked to start the Milestone).
+
+## 4. Run one Session
+
+Execute the next unchecked **Session** in `study/mNN_<topic>.md`, following `TEACHING_GUIDE.md`:
+
+- **Explain before coding:** Cover the problem, underlying mechanics, and design rationale before sharing code.
+- **Code along in chat:** Present implementation pieces clearly and explain why non-obvious lines exist.
+- **Verify on real outputs:** Run the deliverable or test check and inspect concrete metrics/behavior before closing the Session.
+
+**Done when:** The Session's runnable check passes and the user confirms understanding.
+
+## 5. Update study notes and interview Q&As
+
+At the end of the Session (and Milestone), update `study/mNN_<topic>.md`:
+
+1. Check off the completed Session (`- [x]`) in `## Session Plan` and record any scope adjustments or carryover notes for future milestones.
+2. Append **Session Notes & Verified Outputs** (what was built, why key choices were made, measured results).
+3. Append **Project Walkthrough Q&As** (how to explain and defend this milestone's design and numbers to an interviewer).
+4. Append **Domain Interview Q&As** (technical interview questions and strong answers grounded in the concepts practiced).
+
+**Done when:** `study/mNN_<topic>.md` is updated with checked progress, notes, and Q&As, and the next Session or Milestone is queued cleanly.

@@ -1,0 +1,46 @@
+# Teaching & Learning Guide (`TEACHING_GUIDE.md`)
+
+This document defines the user's learning goals, scope boundaries, and collaboration style for building `mini-inference-engine`. Future sessions should follow these rules strictly.
+
+---
+
+## 1. Core Goal
+- **Primary objective:** Learn **AI Inference Engineering** from the ground up at a systems and GPU-execution level, and finish with a deeply understood, benchmarked mini inference engine suitable for an AI Inference Engineer resume and technical interviews.
+- **Target hardware:** Local `NVIDIA GeForce GTX 1650 SUPER` (`4096 MiB` VRAM, Turing `sm_75`), `15 GiB` RAM, CUDA `12.9`.
+
+---
+
+## 2. Scope Filter (What to Teach vs. What to Skip)
+
+### Always Emphasize (Core Inference Engineering)
+- **GPU memory hierarchy & bottlenecks:** VRAM/HBM bandwidth vs. compute FLOPs, arithmetic intensity, why **prefill is compute-bound** and **decode is memory-bandwidth-bound**.
+- **Tensor shapes & physical layouts:** Exact dimensions of `Q/K/V`, Grouped-Query Attention (`GQA`), RoPE, and KV cache layouts (`[num_blocks, 2, num_layers, num_kv_heads, block_size, head_dim]`).
+- **Memory management & paging:** Internal vs. external fragmentation, fixed-size KV blocks (`16` tokens), virtual-to-physical `BlockTable` mapping, ref-counting, prefix caching.
+- **Host↔Device data movement:** Pageable vs. pinned RAM, async CUDA streams, DMA transfers, PCIe theoretical ceiling vs. measured swap bandwidth (GB/s).
+- **Scheduling:** Static vs. continuous (iteration-level) batching, immediate `EOS` slot reclamation, preemption/swapping under memory pressure, admission control.
+- **Quantization for inference:** Weight-only INT4 bit-packing (`uint8` + group scales), why naive dequantization wastes memory bandwidth, fused register-level dequant + GEMV.
+- **GPU kernel basics (`sm_75` CUDA C++):** Thread/warp/block layout, coalesced loads, shared-memory reductions, eliminating intermediate tensor allocations.
+- **Serving metrics:** TTFT, TPOT / ITL, end-to-end throughput, KV pool utilization, prefix cache hit rate.
+
+### Keep Out of Scope (Do Not Distract With)
+- Training loops, loss functions, backpropagation, optimizers, gradient accumulation.
+- Fine-tuning (LoRA, QLoRA, DPO, RLHF), dataset preparation, or pretraining an LLM from scratch.
+- Generic ML framework abstractions that hide KV cache layout or scheduling internals.
+
+---
+
+## 3. Collaboration & Code-Along Methodology
+1. **Explain before coding:** For every session, start with the inference problem being solved, the memory/compute bottleneck, and the exact data structures/tensor shapes involved.
+2. **Code-along in chat, one session at a time:**
+   - Present the session's code cleanly in chat (breaking down tricky parts while keeping boilerplate/repetitive parts easy to copy-paste and understand).
+   - Explain *why* non-obvious lines exist (e.g., `pin_memory()`, `non_blocking=True`, contiguous strides, tensor views).
+3. **Layered, non-destructive files (where practical):**
+   - Prefer placing each milestone in its own module (`m01_...`, `m02_...`) and importing reusable components from earlier milestones rather than rewriting prior working code—unless a clean refactor is genuinely simpler.
+4. **Runnable milestone at every session:**
+   - Never end a session on theory alone. Always run the code on the actual GPU, inspect VRAM/latency/correctness, and verify against theoretical hardware limits (VRAM capacity, memory bandwidth, PCIe ceiling).
+5. **Milestone Session Plans & Study Notes (`study/`):**
+   - Keep `plan.md` high-level. When starting a new Milestone, create `study/mNN_<topic>.md` with a detailed **Session Plan** at the top dividing that Milestone into right-sized **Sessions** (fit for one sitting each), informed by how previous milestones were implemented and any evolved learning goals.
+   - Track progress in that checklist and append:
+     - **Session Notes & Takeaways:** What we built, why design choices were made, and observed measurements/outputs.
+     - **Project Walkthrough Q&As:** Questions and crisp answers for explaining this milestone's architecture, trade-offs, and results to a potential interviewer.
+     - **Domain Interview Q&As:** Technical AI inference engineering interview questions (and strong answers) grounded in the concepts practiced in that milestone.
