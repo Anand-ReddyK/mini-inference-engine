@@ -1,0 +1,7 @@
+# Core inference dependencies (Python 3.12 + CUDA)
+# Note: On Linux x86_64, standard PyPI `torch` includes CUDA 12.x runtime wheels.
+# You can also pin an explicit PyTorch CUDA wheel index if desired, e.g.:
+#   .venv/bin/pip install --index-url https://download.pytorch.org/whl/cu126 torch
+torch>=2.5.0
+transformers>=4.45.0
+safetensors>=0.4.5

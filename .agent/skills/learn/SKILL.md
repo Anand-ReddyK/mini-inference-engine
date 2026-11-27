@@ -16,7 +16,7 @@ Guide a hands-on learning project across **Milestones** (`plan.md`) broken into 
 Check the project root for `TEACHING_GUIDE.md`, `plan.md`, `study/`, and existing source files.
 
 - **If `TEACHING_GUIDE.md` or `plan.md` is missing:** Run **Section 2 (Bootstrap)** first.
-- **If both exist:** Read `TEACHING_GUIDE.md`, `plan.md`, and all existing `study/` files to recover the project's goal, scope boundaries, teaching style, prior implementations, and any updated learning objectives, then proceed to **Section 3 (Plan Milestone)** or **Section 4 (Run Session)**.
+- **If both exist:** Read `TEACHING_GUIDE.md`, `plan.md`, and all existing `study/` files to recover the project's goal, scope boundaries, strict teaching/collaboration rules, prior implementations, and any updated learning objectives, then proceed to **Section 3 (Plan Milestone)** or **Section 4 (Run Session)**. Treat `TEACHING_GUIDE.md` as binding for every session.
 
 **Done when:** You know whether the project needs bootstrapping, a new Milestone Session Plan, or the next unchecked Session.
 
@@ -47,13 +47,13 @@ Start `study/mNN_<topic>.md` with a **`## Session Plan`** checklist (`- [ ] Sess
 
 ## 4. Run one Session
 
-Execute the next unchecked **Session** in `study/mNN_<topic>.md`, following `TEACHING_GUIDE.md`:
+Execute the next unchecked **Session** in `study/mNN_<topic>.md`, strictly following `TEACHING_GUIDE.md`:
 
-- **Explain before coding:** Cover the problem, underlying mechanics, and design rationale before sharing code.
-- **Code along in chat:** Present implementation pieces clearly and explain why non-obvious lines exist.
-- **Verify on real outputs:** Run the deliverable or test check and inspect concrete metrics/behavior before closing the Session.
+- **Explain before coding:** Cover the problem, underlying mechanics, tensor shapes/layouts, and design rationale before sharing any code.
+- **Code along in chat (user-authored):** Present implementation pieces in chat one chunk at a time and explain why non-obvious lines exist. Let the user write/paste the code into their source files and ask questions before moving on—only write or edit milestone source files directly when the user explicitly asks you to apply them (limit proactive file edits to docs, plans, and `study/` notes).
+- **Verify on real outputs:** Once the user has written the code, run the session's deliverable or check on real inputs/hardware and inspect concrete metrics/behavior before closing the Session.
 
-**Done when:** The Session's runnable check passes and the user confirms understanding.
+**Done when:** The user has coded along, the Session's runnable check passes, and the user confirms understanding.
 
 ## 5. Update study notes and interview Q&As
 

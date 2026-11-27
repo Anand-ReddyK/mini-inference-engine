@@ -1,0 +1,14 @@
+# Python environments & caches
+.venv/
+__pycache__/
+*.py[cod]
+*.so
+build/
+dist/
+*.egg-info/
+
+# Local model weights & Hugging Face caches
+models/
+*.safetensors
+*.bin
+.cache/

@@ -30,14 +30,14 @@ This document defines the user's learning goals, scope boundaries, and collabora
 ---
 
 ## 3. Collaboration & Code-Along Methodology
-1. **Explain before coding:** For every session, start with the inference problem being solved, the memory/compute bottleneck, and the exact data structures/tensor shapes involved.
-2. **Code-along in chat, one session at a time:**
-   - Present the session's code cleanly in chat (breaking down tricky parts while keeping boilerplate/repetitive parts easy to copy-paste and understand).
-   - Explain *why* non-obvious lines exist (e.g., `pin_memory()`, `non_blocking=True`, contiguous strides, tensor views).
+1. **Explain before coding:** For every session, start with the inference problem being solved, the memory/compute bottleneck, and the exact data structures/tensor shapes involved before showing any code.
+2. **True code-along in chat (user writes the code):**
+   - Present the session's code cleanly in chat **piece-by-piece**, keeping boilerplate minimal and explaining *why* every non-obvious line exists (e.g., `pin_memory()`, `non_blocking=True`, contiguous strides, tensor views, `torch.cuda.synchronize()`).
+   - **Let the user write/paste the code in their editor and ask questions first.** Do not silently write or edit milestone source files (`m01_...`, `m02_...`, etc.) directly on disk unless the user explicitly asks you to apply the code (docs, `study/` notes, and environment setup files like `.gitignore`/`requirements.txt` are fine to edit once agreed).
 3. **Layered, non-destructive files (where practical):**
    - Prefer placing each milestone in its own module (`m01_...`, `m02_...`) and importing reusable components from earlier milestones rather than rewriting prior working code—unless a clean refactor is genuinely simpler.
 4. **Runnable milestone at every session:**
-   - Never end a session on theory alone. Always run the code on the actual GPU, inspect VRAM/latency/correctness, and verify against theoretical hardware limits (VRAM capacity, memory bandwidth, PCIe ceiling).
+   - Never end a session on theory alone. Once the user has written the code (or asked you to run it), execute it on the actual GPU, inspect VRAM/latency/correctness, and verify against theoretical hardware limits (VRAM capacity, memory bandwidth, PCIe ceiling).
 5. **Milestone Session Plans & Study Notes (`study/`):**
    - Keep `plan.md` high-level. When starting a new Milestone, create `study/mNN_<topic>.md` with a detailed **Session Plan** at the top dividing that Milestone into right-sized **Sessions** (fit for one sitting each), informed by how previous milestones were implemented and any evolved learning goals.
    - Track progress in that checklist and append:
