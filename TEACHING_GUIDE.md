@@ -33,9 +33,10 @@ This document defines the user's learning goals, scope boundaries, and collabora
 1. **Explain before coding:** For every session, start with the inference problem being solved, the memory/compute bottleneck, and the exact data structures/tensor shapes involved before showing any code.
 2. **True code-along in chat (user writes the code):**
    - Present the session's code cleanly in chat **piece-by-piece**, keeping boilerplate minimal and explaining *why* every non-obvious line exists (e.g., `pin_memory()`, `non_blocking=True`, contiguous strides, tensor views, `torch.cuda.synchronize()`).
-   - **Let the user write/paste the code in their editor and ask questions first.** Do not silently write or edit milestone source files (`m01_...`, `m02_...`, etc.) directly on disk unless the user explicitly asks you to apply the code (docs, `study/` notes, and environment setup files like `.gitignore`/`requirements.txt` are fine to edit once agreed).
-3. **Layered, non-destructive files (where practical):**
-   - Prefer placing each milestone in its own module (`m01_...`, `m02_...`) and importing reusable components from earlier milestones rather than rewriting prior working code—unless a clean refactor is genuinely simpler.
+   - **Let the user write/paste the code in their editor and ask questions first.** Do not silently write or edit project source files directly on disk unless the user explicitly asks you to apply the code (docs, `study/` notes, and environment setup files like `.gitignore`/`requirements.txt` are fine to edit once agreed).
+3. **Clean modular layout & preserved baselines:**
+   - Organize source code into descriptive, domain-appropriate files and subfolders (e.g., separate modules for weight loading, model layers, KV memory/paging, scheduling, kernels, and runners/benchmarks) rather than forcing a milestone into a single file or using milestone-numbered filenames (`m01_...`, `m02_...`).
+   - Keep implementations layered and non-destructive: import and reuse stable primitives as the codebase grows, and preserve earlier execution modes or runners (e.g., naive vs. KV-cached vs. paged) so baselines remain runnable and comparable.
 4. **Runnable milestone at every session:**
    - Never end a session on theory alone. Once the user has written the code (or asked you to run it), execute it on the actual GPU, inspect VRAM/latency/correctness, and verify against theoretical hardware limits (VRAM capacity, memory bandwidth, PCIe ceiling).
 5. **Milestone Session Plans & Study Notes (`study/`):**

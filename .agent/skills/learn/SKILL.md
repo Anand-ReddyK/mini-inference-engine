@@ -30,7 +30,7 @@ Interview the user one question at a time (using `ask_question` with a recommend
 
 After alignment, create:
 - `TEACHING_GUIDE.md` — overarching goal, scope filter (what to emphasize vs. skip), collaboration rules, and study-note format.
-- `plan.md` — high-level list of **Milestones** (`Milestone 1`, `Milestone 2`, ...), keeping session-level detail out of `plan.md`.
+- `plan.md` — high-level list of **Milestones** (`Milestone 1`, `Milestone 2`, ...), keeping session-level detail and arbitrary milestone-numbered source filenames out of `plan.md`.
 
 **Done when:** Both `TEACHING_GUIDE.md` and `plan.md` exist and the user confirms the roadmap.
 
@@ -40,8 +40,9 @@ When starting a Milestone from `plan.md` that has no `study/` file yet, create `
 
 - Review earlier `study/` files and existing code to see what primitives already exist, what trade-offs were chosen, and whether any learning objective shifted since `plan.md` was written.
 - Divide the Milestone into concrete **Sessions** (`Session 1`, `Session 2`, ...), each scoped to finish comfortably in one sitting with a runnable verification check.
+- Design clean, idiomatic files and subfolders organized by responsibility (using descriptive domain names rather than stuffing an entire milestone into one file or using `mNN_` prefixes on source files), while keeping earlier baselines runnable.
 
-Start `study/mNN_<topic>.md` with a **`## Session Plan`** checklist (`- [ ] Session 1: ...`) containing more implementation detail than `plan.md` (target files, key concepts, runnable check, and any adjustments carried over from prior milestones).
+Start `study/mNN_<topic>.md` with a **`## Session Plan`** checklist (`- [ ] Session 1: ...`) containing more implementation detail than `plan.md` (target modules/subfolders, key concepts, runnable check, and any adjustments carried over from prior milestones).
 
 **Done when:** `study/mNN_<topic>.md` exists with a clear `## Session Plan` and the user agrees to start Session 1 (or proceed directly into Session 1 if they asked to start the Milestone).
 
@@ -50,7 +51,7 @@ Start `study/mNN_<topic>.md` with a **`## Session Plan`** checklist (`- [ ] Sess
 Execute the next unchecked **Session** in `study/mNN_<topic>.md`, strictly following `TEACHING_GUIDE.md`:
 
 - **Explain before coding:** Cover the problem, underlying mechanics, tensor shapes/layouts, and design rationale before sharing any code.
-- **Code along in chat (user-authored):** Present implementation pieces in chat one chunk at a time and explain why non-obvious lines exist. Let the user write/paste the code into their source files and ask questions before moving on—only write or edit milestone source files directly when the user explicitly asks you to apply them (limit proactive file edits to docs, plans, and `study/` notes).
+- **Code along in chat (user-authored):** Present implementation pieces in chat one chunk at a time, naming the target file/subfolder for each piece, and explain why non-obvious lines exist. Let the user write/paste the code into their source files and ask questions before moving on—only write or edit project source files directly when the user explicitly asks you to apply them (limit proactive file edits to docs, plans, and `study/` notes).
 - **Verify on real outputs:** Once the user has written the code, run the session's deliverable or check on real inputs/hardware and inspect concrete metrics/behavior before closing the Session.
 
 **Done when:** The user has coded along, the Session's runnable check passes, and the user confirms understanding.
