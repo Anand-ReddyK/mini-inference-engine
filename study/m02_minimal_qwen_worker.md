@@ -15,7 +15,7 @@
 
 ## Session Plan
 
-- [ ] **Session 1: Qwen2.5 Config & `safetensors` Weight Loader (`models/`)**
+- [x] **Session 1: Qwen2.5 Config & `safetensors` Weight Loader (`models/`)**
   - **Problem & concepts:** Downloading/caching `Qwen/Qwen2.5-0.5B-Instruct` locally (`huggingface_hub.snapshot_download`), parsing `config.json` and `safetensors` shards directly (`safetensors.torch.load_file`) without `AutoModelForCausalLM`, understanding Qwen2.5's exact tensor layout (`q_proj`/`k_proj`/`v_proj` biases vs. bias-free `o_proj` and MLP projections, `tie_word_embeddings` sharing `embed_tokens.weight` with `lm_head`), and verifying exact `FP16` weight VRAM footprint against Milestone 1's `~950 MiB` estimate.
   - **Target modules:**
     - `models/__init__.py`
@@ -42,3 +42,36 @@
     - `runners/__init__.py`
     - `runners/naive_generate.py` (chat prompt builder, streaming decode loop, `--prompt` / `--max-new-tokens` / `--profile-scaling` CLI flags)
   - **Runnable check:** `.venv/bin/python -m runners.naive_generate --prompt "Explain in 3 sentences why GPUs excel at matrix multiplication." --max-new-tokens 128` streams coherent output, and `--profile-scaling` prints a context-length vs. ms/token & peak-VRAM table proving the $O(N^2)$ slowdown.
+
+---
+
+## Session Notes & Verified Outputs
+
+### Session 1 — Qwen2.5 Config & `safetensors` Weight Loader (`models/`)
+- **What we built:**
+  - [models/__init__.py](../models/__init__.py), [models/qwen_config.py](../models/qwen_config.py) (`QwenConfig` with `head_dim` fallback and `gqa_group_size`), and [models/qwen_weights.py](../models/qwen_weights.py) (`LayerWeights`, `QwenWeights`, `resolve_model_dir()`, `load_qwen_weights()`, and `_verify_and_report()`).
+  - Local-cache-first `snapshot_download` + `safetensors.safe_open(..., device="cpu")` streaming tensors one at a time onto CUDA `torch.float16` without co-residency of `BF16` and `FP16` shards in VRAM.
+- **Verified outputs (`python -m models.qwen_weights`):**
+  - **Architecture:** `24` layers, `hidden=896`, `mlp=4864`, `14Q / 2KV` heads (`7:1` GQA), `head_dim=64`, `vocab=151,936`, `rope_theta=1,000,000`, `rms_norm_eps=1e-06`, `max_pos=32,768`.
+  - **Parameters & integrity:** `494,032,768` (`494.03M`) unique parameters, `Load time = 0.24 s`, `Tied lm_head = True`, `FP16/CUDA/contig = True`, `All finite = True`.
+  - **Sample layer-0 shapes:** `embed_tokens (151936, 896)`, `q_proj (896, 896)` + `q_bias (896,)`, `k_proj / v_proj (128, 896)` + biases `(128,)` (7× smaller than Q via GQA), `o_proj (896, 896)`, `gate / up (4864, 896)`, `down (896, 4864)`.
+  - **VRAM audit:** `torch allocated = 950.2 MiB`, `torch reserved = 992.0 MiB`, `mem_get_info = 2866.1 -> 1874.1 MiB free` (`992.0 MiB` delta out of `3727.0 MiB` total).
+
+---
+
+## Project Walkthrough Q&As
+
+1. **Q: Why did you write a custom `safetensors` weight loader instead of using `AutoModelForCausalLM`?**
+   - **A:** Bypassing `AutoModelForCausalLM` keeps direct control over tensor placement, dtype, and memory layout—critical for streaming weights directly into `FP16` on a 4 GB `sm_75` GPU without `BF16`/`FP32` intermediate copies, and for swapping in paged KV caches (M4), INT4 packed weights (M8), and custom CUDA kernels (M9) cleanly later.
+2. **Q: Why does `torch.cuda.memory_reserved()` (`992.0 MiB`) match the `mem_get_info()` drop (`992.0 MiB`) while `memory_allocated()` is `950.2 MiB`?**
+   - **A:** `memory_allocated()` measures bytes actively held by live PyTorch tensors, whereas PyTorch's CUDA caching allocator requests larger chunks (`cudaMalloc` blocks) from the GPU driver and caches free fragments inside `memory_reserved()`. That `992.0 MiB` reservation is what the driver (`mem_get_info`) sees as consumed VRAM, leaving `1874.1 MiB` free for activations and KV cache.
+
+---
+
+## Domain Interview Q&As
+
+**Q: Why is `tie_word_embeddings` so impactful for small-to-medium LLMs (`0.5B`–`3B`) with large vocabularies?**
+- **A:** Modern multilingual tokenizers use large vocabularies (`151,936` in Qwen2.5). At `hidden_size=896` in `FP16`, a single embedding table costs $151,936 \times 896 \times 2\text{ B} \approx 259.7\text{ MiB}$ (~27% of the model's `950 MiB` footprint). Sharing `embed_tokens` and `lm_head` via the same GPU pointer (`data_ptr()`) eliminates ~260 MiB of duplicate weights and frees hundreds of megabytes for KV cache blocks.
+
+**Q: How do you avoid doubling peak VRAM when loading a `BF16` checkpoint onto an `FP16`-only GPU?**
+- **A:** Memory-map the `safetensors` file on CPU (`safe_open(..., device="cpu")`) and stream one tensor at a time to GPU with `.to(device="cuda", dtype=torch.float16)`, rather than loading an entire `BF16` shard onto the GPU and casting afterward. Only the final `FP16` tensors ever live in VRAM.

@@ -8,7 +8,6 @@ dist/
 *.egg-info/
 
 # Local model weights & Hugging Face caches
-models/
 *.safetensors
 *.bin
 .cache/
