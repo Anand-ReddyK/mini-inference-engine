@@ -18,6 +18,7 @@ This document defines the user's learning goals, scope boundaries, and collabora
 - **Memory management & paging:** Internal vs. external fragmentation, fixed-size KV blocks (`16` tokens), virtual-to-physical `BlockTable` mapping, ref-counting, prefix caching.
 - **Host↔Device data movement:** Pageable vs. pinned RAM, async CUDA streams, DMA transfers, PCIe theoretical ceiling vs. measured swap bandwidth (GB/s).
 - **Scheduling:** Static vs. continuous (iteration-level) batching, immediate `EOS` slot reclamation, preemption/swapping under memory pressure, admission control.
+- **CUDA Graphs & launch overhead:** Static-buffer capture (`torch.cuda.CUDAGraph`), batch-size bucketing/padding for dynamic decode batches, and eliminating CPU Python kernel-launch bottlenecks.
 - **Quantization for inference:** Weight-only INT4 bit-packing (`uint8` + group scales), why naive dequantization wastes memory bandwidth, fused register-level dequant + GEMV.
 - **GPU kernel basics (`sm_75` CUDA C++):** Thread/warp/block layout, coalesced loads, shared-memory reductions, eliminating intermediate tensor allocations.
 - **Serving metrics:** TTFT, TPOT / ITL, end-to-end throughput, KV pool utilization, prefix cache hit rate.

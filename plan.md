@@ -9,8 +9,8 @@ A progressive, from-scratch AI inference engine built to master low-level LLM se
 - **Host RAM:** `15 GiB` system RAM
 - **Toolchain:** CUDA `12.9` (`/usr/local/cuda-12.9`), `g++`
 - **Target Model Progression:**
-  1. **Milestones 2–7:** `Qwen/Qwen2.5-0.5B-Instruct` in `FP16` (~1.0 GB weights, leaving ~2.4 GB for KV cache experiments, paging, and swapping)
-  2. **Milestones 8–11:** Upgrade via DIY 4-bit quantization to `Qwen/Qwen2.5-1.5B-Instruct` (~1.0 GB in INT4) and/or `Qwen/Qwen2.5-3B-Instruct` (~2.0 GB in INT4)
+  1. **Milestones 2–8:** `Qwen/Qwen2.5-0.5B-Instruct` in `FP16` (~1.0 GB weights, leaving ~2.4 GB for KV cache experiments, paging, swapping, and CUDA Graph capture)
+  2. **Milestones 9–12:** Upgrade via DIY 4-bit quantization to `Qwen/Qwen2.5-1.5B-Instruct` (~1.0 GB in INT4) and/or `Qwen/Qwen2.5-3B-Instruct` (~2.0 GB in INT4)
 
 ---
 
@@ -80,15 +80,23 @@ A progressive, from-scratch AI inference engine built to master low-level LLM se
 - **What you learn:** Radix/hash prefix caching (how SGLang/vLLM Automatic Prefix Caching cut TTFT), copy-on-write safety for partial trailing blocks.
 - **Runnable outcome:** Repeated system-prompt requests skipping prefill on cached prefix blocks with measurable TTFT drop.
 
-### Milestone 8 — DIY 4-Bit Weight Quantization
+### Milestone 8 — CUDA Graphs & Static-Shape Decode Replay
+- **Goal:** Eliminate CPU Python/PyTorch kernel-launch overhead during decode by capturing fixed-shape GPU execution graphs and replaying them across steps.
+- **What we build:**
+  - Pre-allocated static decode buffers (token IDs, positions, `block_table`, `context_lens`, output logits) updated in-place before replay.
+  - Batch-size bucketing & padding (`B ∈ {1, 2, 4, 8, ...}`) so the continuous batching scheduler replays the closest captured `torch.cuda.CUDAGraph` without dynamic allocations or host-device syncs inside the forward pass.
+- **What you learn:** Why CPU dispatch latency bottlenecks small-model `TPOT`, how CUDA Graphs cache kernel launch topologies and GPU buffer addresses, why variable-length decode requires padding/bucketing, and the eager-vs-CUDA-Graph latency gap.
+- **Runnable outcome:** Eager PyTorch vs. CUDA-Graph-captured decode benchmark showing reduced `TPOT` and CPU utilization across bucketed batch sizes.
+
+### Milestone 9 — DIY 4-Bit Weight Quantization
 - **Goal:** Build group-wise INT4 weight quantization from scratch so `Qwen2.5-1.5B` / `3B` fits comfortably in 4 GB VRAM.
 - **What we build:**
   - Offline quantizer packing two 4-bit unsigned weights per `uint8` byte + per-group (`group_size=64` or `128`) `fp16` scales and zero-points.
   - Custom `INT4Linear` drop-in replacement for `nn.Linear`.
-- **What you learn:** Weight-only quantization math, quantization error vs. model size trade-off, why unpacking into a full `fp16` matrix in PyTorch still wastes VRAM bandwidth (motivating Milestone 9's fused CUDA kernel).
-- **Runnable outcome:** `Qwen2.5-1.5B-Instruct` (or `3B`) running inside 4 GB VRAM with Milestone 6/7 engine features intact.
+- **What you learn:** Weight-only quantization math, quantization error vs. model size trade-off, why unpacking into a full `fp16` matrix in PyTorch still wastes VRAM bandwidth (motivating Milestone 10's fused CUDA kernel).
+- **Runnable outcome:** `Qwen2.5-1.5B-Instruct` (or `3B`) running inside 4 GB VRAM with Milestone 6–8 engine features intact.
 
-### Milestone 9 — Custom CUDA C++ Kernels via `nvcc`
+### Milestone 10 — Custom CUDA C++ Kernels via `nvcc`
 - **Goal:** Eliminate PyTorch gather/dequantization memory bottlenecks with 2 focused CUDA C++ kernels compiled for `sm_75`.
 - **What we build:**
   - Kernel 1: **PagedAttention decode kernel** — reads non-contiguous KV blocks directly using the block table in thread-block SRAM/registers (no full contiguous gather tensor).
@@ -96,7 +104,7 @@ A progressive, from-scratch AI inference engine built to master low-level LLM se
 - **What you learn:** CUDA thread/warp/block mapping, coalesced global memory reads, shared memory reductions, and profiling kernel speedup vs. PyTorch eager ops.
 - **Runnable outcome:** Side-by-side latency & TPOT benchmark (PyTorch baseline vs. custom CUDA `sm_75` kernels).
 
-### Milestone 10 — Async OpenAI-Compatible Serving
+### Milestone 11 — Async OpenAI-Compatible Serving
 - **Goal:** Expose the engine over HTTP with token-by-token streaming and live telemetry.
 - **What we build:**
   - Async background engine loop driving step-level scheduling.
@@ -104,7 +112,7 @@ A progressive, from-scratch AI inference engine built to master low-level LLM se
 - **What you learn:** Decoupling request arrival (`asyncio`) from GPU batch steps, streaming token latency, backpressure.
 - **Runnable outcome:** Concurrent `curl` / Python async clients streaming responses simultaneously from your local engine.
 
-### Milestone 11 — Benchmark Suite & Resume Packaging
+### Milestone 12 — Benchmark Suite & Resume Packaging
 - **Goal:** Produce reproducible, verifiable numbers and clean documentation for your portfolio/resume.
 - **What we build:**
   - Automated benchmark suite reporting TTFT (p50/p95), TPOT, throughput (`tok/s`, `req/s`) across concurrency levels, KV fragmentation %, prefix cache speedup, PCIe swap GB/s, and CUDA vs. PyTorch kernel speedups.
