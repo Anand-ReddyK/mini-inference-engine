@@ -7,6 +7,7 @@ import math
 import torch
 import torch.nn.functional as F
 
+from engine.kv_cache import ContiguousKVCache
 from .qwen_weights import LayerWeights
 
 def rms_norm(x: torch.Tensor, weight: torch.Tensor, eps: float) -> torch.Tensor:
@@ -53,12 +54,13 @@ class RotaryEmbedding:
         self._cos = emb.cos().to(self.dtype)
         self._sin = emb.sin().to(self.dtype)
     
-    def get_cos_sin(self, seq_len: int) -> tuple[torch.Tensor, torch.Tensor]:
-        """Return cos, sin broadcastable to [B, num_heads, seq_len, head_dim]"""
-        if seq_len > self._cos.shape[0]:
-            self._build_cache(seq_len)
-        cos = self._cos[:seq_len].unsqueeze(0).unsqueeze(0) # [1, 1, T, head_dim]
-        sin = self._sin[:seq_len].unsqueeze(0).unsqueeze(0)
+    def get_cos_sin(self, seq_len: int, start_pos: int = 0) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return cos, sin for [start_pos, start_pos + seq_len] broadcastable to [B, num_heads, seq_len, head_dim]"""
+        end_pos = start_pos + seq_len
+        if end_pos > self._cos.shape[0]:
+            self._build_cache(end_pos)
+        cos = self._cos[start_pos:end_pos].unsqueeze(0).unsqueeze(0) # [1, 1, T, head_dim]
+        sin = self._sin[start_pos:end_pos].unsqueeze(0).unsqueeze(0)
         return cos, sin
 
 
@@ -121,6 +123,65 @@ def grouped_query_attention(
     # 5. Merge heads and project back to hidden_size (Qwen2.5 o_proj has no bias)
     attn_out = attn_out.transpose(1, 2).contiguous().view(bsz, seq_len, hidden_size)
     return F.linear(attn_out, layer.o_proj)
+
+
+def cached_grouped_query_attention(
+        x: torch.Tensor,
+        layer: LayerWeights,
+        cos: torch.Tensor,
+        sin: torch.Tensor,
+        kv_cache: ContiguousKVCache,
+        layer_idx: int,
+        start_pos: int,
+        num_heads: int,
+        num_kv_heads: int,
+        head_dim: int
+    ) -> torch.Tensor:
+    """KV-cached Groupred-Query Attention supporting both prefill (S > 1) and decode (S == 1)."""
+    bsz, seq_len, hidden_size = x.shape
+    gqa_group_size = num_heads // num_kv_heads
+
+    # 1. Project Q, K, V only for the incoming 'seq_len' tokens.
+    q = F.linear(x, layer.q_proj, layer.q_bias)
+    k = F.linear(x, layer.k_proj, layer.k_bias)
+    v = F.linear(x, layer.v_proj, layer.v_bias)
+
+    q = q.view(bsz, seq_len, num_heads, head_dim).transpose(1, 2)       # [B, H_q, S, d]
+    k = k.view(bsz, seq_len, num_kv_heads, head_dim).transpose(1, 2)
+    v = v.view(bsz, seq_len, num_kv_heads, head_dim).transpose(1, 2)
+
+    # 2. Rotate only incoming Q and K at absolute positions [start_pos : start_pos + S].
+    q, k = apply_rope(q, k, cos, sin)
+
+    # 3. Store post-RoPE K and V in cache, then read all active history [0: total_len]
+    k_all, v_all = kv_cache.update(layer_idx, k, v, start_pos=start_pos)
+    total_len = k_all.shape[2]
+
+    # 4. Expand KV heads to match Q heads (7:1 for Qwen2.5-0.5B).
+    if gqa_group_size > 1:
+        k_all = k_all.repeat_interleave(gqa_group_size, dim=1)
+        v_all = v_all.repeat_interleave(gqa_group_size, dim=1)
+    
+    # 5. Scaled dot-product attetion: [B, H_q, S, d] @ [B, H_q, d, total_len] -> [B, H_q, S, total_len]
+    scale = 1.0 / math.sqrt(head_dim)
+    scores = torch.matmul(q, k_all.transpose(-2, -1)) * scale
+
+    # Decode (S == 1) attends to all past + self tokens, so no causal mask is needed
+    if seq_len > 1:
+        causal_mask = torch.triu(
+            torch.ones((seq_len, total_len), device=x.device, dtype=torch.bool),
+            diagonal=start_pos + 1
+        )
+        scores = scores.masked_fill(causal_mask, float('-inf'))
+    
+    probs = F.softmax(scores, dim=-1, dtype=torch.float32).to(q.dtype)
+    attn_out = torch.matmul(probs, v_all) # [B, H_q, S, d]
+
+    # 6. Merge heads and project back to hidden_size
+    attn_out = attn_out.transpose(1, 2).contiguous().view(bsz, seq_len, hidden_size)
+    return F.linear(attn_out, layer.o_proj)
+
+
 
 
 def swiglu_mlp(x: torch.Tensor, layer: LayerWeights) -> torch.Tensor:
