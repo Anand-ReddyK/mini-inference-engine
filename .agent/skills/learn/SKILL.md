@@ -40,7 +40,7 @@ When starting a Milestone from `plan.md` that has no `study/` file yet, create `
 
 - Review earlier `study/` files and existing code to see what primitives already exist, what trade-offs were chosen, and whether any learning objective shifted since `plan.md` was written.
 - Divide the Milestone into concrete **Sessions** (`Session 1`, `Session 2`, ...), each scoped to finish comfortably in one sitting with a runnable verification check.
-- Design clean, idiomatic files and subfolders organized by responsibility (using descriptive domain names rather than stuffing an entire milestone into one file or using `mNN_` prefixes on source files), while keeping earlier baselines runnable.
+- Design clean, idiomatic files and subfolders organized by responsibility (using descriptive domain names rather than stuffing an entire milestone into one file or using milestone numbers like `mNN_`, `m2_`, `M3` in source filenames, identifiers, or comments), while keeping earlier baselines runnable.
 
 Start `study/mNN_<topic>.md` with a **`## Session Plan`** checklist (`- [ ] Session 1: ...`) containing more implementation detail than `plan.md` (target modules/subfolders, key concepts, runnable check, and any adjustments carried over from prior milestones).
 
@@ -58,11 +58,13 @@ Execute the next unchecked **Session** in `study/mNN_<topic>.md`, strictly follo
 
 ## 5. Update study notes and interview Q&As
 
-At the end of the Session (and Milestone), update `study/mNN_<topic>.md`:
+Route notes into `study/` strictly by scope:
 
-1. Check off the completed Session (`- [x]`) in `## Session Plan` and record any scope adjustments or carryover notes for future milestones.
-2. Append **Session Notes & Verified Outputs** (what was built, why key choices were made, measured results).
-3. Append **Project Walkthrough Q&As** (how to explain and defend this milestone's design and numbers to an interviewer).
-4. Append **Domain Interview Q&As** (technical interview questions and strong answers grounded in the concepts practiced).
+1. **Milestone-only notes (`study/mNN_<topic>.md`):** At the end of each Session (and Milestone), update only milestone-specific records here:
+   - Check off the completed Session (`- [x]`) in `## Session Plan` and record any scope adjustments or carryover notes for future milestones.
+   - Append **Session Notes & Verified Outputs** (what was built, why key choices were made, measured results).
+   - Append **Project Walkthrough Q&As** (how to explain and defend this milestone's design and numbers to an interviewer).
+   - Append **Domain Interview Q&As** (technical interview questions and strong answers grounded in the milestone's implementation).
+2. **General fundamentals & tool reference (`study/<topic>_qa.md`):** Place cross-milestone, foundational explanations—general LLM architecture/mechanics, PyTorch tensor/API behavior, hardware/CUDA concepts, and conceptual doubts raised during sessions or walkthroughs—into dedicated evergreen Q&A files (e.g., `study/llm_fundamentals_and_pytorch_qa.md`) rather than mixing them into milestone files. If any general Q&A file grows too large, split it into separate topic-specific files inside `study/` (one topic per file).
 
-**Done when:** `study/mNN_<topic>.md` is updated with checked progress, notes, and Q&As, and the next Session or Milestone is queued cleanly.
+**Done when:** `study/mNN_<topic>.md` holds updated milestone progress/notes/Q&As, any general concepts are captured in the appropriate `study/<topic>_qa.md` file, and the next Session or Milestone is queued cleanly.

@@ -41,8 +41,6 @@ This document defines the user's learning goals, scope boundaries, and collabora
 4. **Runnable milestone at every session:**
    - Never end a session on theory alone. Once the user has written the code (or asked you to run it), execute it on the actual GPU, inspect VRAM/latency/correctness, and verify against theoretical hardware limits (VRAM capacity, memory bandwidth, PCIe ceiling).
 5. **Milestone Session Plans & Study Notes (`study/`):**
-   - Keep `plan.md` high-level. When starting a new Milestone, create `study/mNN_<topic>.md` with a detailed **Session Plan** at the top dividing that Milestone into right-sized **Sessions** (fit for one sitting each), informed by how previous milestones were implemented and any evolved learning goals.
-   - Track progress in that checklist and append:
-     - **Session Notes & Takeaways:** What we built, why design choices were made, and observed measurements/outputs.
-     - **Project Walkthrough Q&As:** Questions and crisp answers for explaining this milestone's architecture, trade-offs, and results to a potential interviewer.
-     - **Domain Interview Q&As:** Technical AI inference engineering interview questions (and strong answers) grounded in the concepts practiced in that milestone.
+   - Keep `plan.md` high-level. Split study documentation in `study/` cleanly by scope:
+     - **Milestone files (`study/mNN_<topic>.md`):** Only **milestone-specific** content goes here—a detailed **Session Plan** at the top dividing the Milestone into single-sitting **Sessions** (informed by prior implementations and evolved goals), checked progress, **Session Notes & Verified Outputs**, **Project Walkthrough Q&As**, and milestone-specific **Domain Interview Q&As**.
+     - **General topic Q&A files (`study/<topic>_qa.md`, e.g., `study/llm_fundamentals_and_pytorch_qa.md`):** Put **evergreen, cross-milestone fundamentals**—general LLM design mechanics, prefill/decode intuition, PyTorch tensor/API behaviors, and conceptual doubts from walkthroughs—in Q&A format here so milestone files stay focused. If a general file grows too large, split it into smaller topic-specific files inside `study/` (one focused file per topic, e.g., PyTorch ops, LLM architecture, CUDA kernels).

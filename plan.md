@@ -18,7 +18,7 @@ A progressive, from-scratch AI inference engine built to master low-level LLM se
 1. **Inference-only focus:** Zero training, fine-tuning, or dataset code. Every line serves inference mechanics.
 2. **Modular, layered & non-destructive:** Organize code into clean, descriptive files and subfolders by responsibility rather than cramming a milestone into a single file or using milestone-numbered filenames or code identifiers (`m2_`, `m3_`, `M3`). Evolve components incrementally while preserving earlier execution modes/baselines so you can always run and compare them side by side.
 3. **Measure everything against hardware limits:** Ground KV bytes/token, block pool sizing, tokens/sec, and swap bandwidth in real VRAM and PCIe hardware limits.
-4. **Session planning & study notes:** Each milestone gets a dedicated study plan in `study/` breaking the milestone into single-session chunks, plus takeaways, project-explanation Q&As, and domain interview Q&As.
+4. **Session planning & study notes:** Keep milestone-specific session plans, verified outputs, and milestone Q&As in `study/mNN_<topic>.md`, and route general LLM/PyTorch/systems fundamentals into separate evergreen Q&A docs in `study/` (splitting into topic-specific files if any doc grows too large).
 
 ---
 
