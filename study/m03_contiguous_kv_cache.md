@@ -68,10 +68,24 @@
 
 ## Project Walkthrough Q&As
 
-*(To be appended at Milestone wrap-up.)*
+1. **Q: Why did you lay out `ContiguousKVCache` as `[num_layers, 2, batch_size, num_kv_heads, max_seq_len, head_dim]`?**
+   - **A:** Keeping `num_layers` and `2` (`K=0, V=1`) as the outer dimensions isolates each layer's `[B, H_kv, max_seq_len, d]` slice, matching the exact shape emitted by `k_proj`/`v_proj` after `.view(...).transpose(1, 2)` with zero transposes on write. Putting `head_dim` (`64`) innermost keeps each head vector stride-`1` contiguous in GDDR6, while slicing `[:end_pos]` returns zero-copy prefix views.
+2. **Q: How did you verify your KV cache accounting and cached attention math in Session 1?**
+   - **A:** [engine/tests/test_kv_cache.py](../engine/tests/test_kv_cache.py) measured the exact `torch.cuda.memory_allocated()` delta (`24.00 MiB` = `25,165,824 B` for `batch=1, max_seq_len=2048` at `12,288 B/tok`) and verified sequential `5`-token prefill + `3`-token decode writes (`seq_len=8`, `96.0 KiB` used = `0.39%` utilization). We also cross-checked real `Qwen2.5-0.5B-Instruct` Layer-0 `cached_grouped_query_attention` (`5+3` steps) against Milestone 2's stateless `grouped_query_attention` (`max_diff = 0.000139`, `mean_diff = 0.000008`).
+3. **Q: Why did you reserve `24.00 MiB` upfront with `torch.empty` and only clear `self.seq_len = 0` on `reset()`?**
+   - **A:** Pre-allocating avoids per-token `torch.cat` reallocations and allocator fragmentation during decode. Using `torch.empty` avoids an unnecessary `24 MiB` zero-fill write, and `reset()` is $O(1)$ because `update()` always overwrites `[start_pos : end_pos]` before attention reads `[:end_pos]`. At `seq_len = 8`, `99.61%` of that `24 MiB` slab sits idle—which directly motivates Milestone 4's 16-token paged KV blocks.
 
 ---
 
 ## Domain Interview Q&As
 
-*(To be appended at Milestone wrap-up.)*
+**Q: Should an LLM KV cache store pre-RoPE or post-RoPE keys, and why?**
+- **A:** Store **post-RoPE `K`** (and unrotated `V`). Each token's absolute sequence position $m$ never changes once written, so applying RoPE at `[start_pos : start_pos + S]` before `kv_cache.update()` rotates each key exactly once. Storing pre-RoPE `K` would force every decode step to re-rotate all `0 .. start_pos - 1` cached keys on every layer.
+
+**Q: How does causal masking differ between prefill (`S > 1`), chunked prefill (`start_pos > 0, S > 1`), and single-token decode (`S == 1`)?**
+- **A:** Query row `i` sits at absolute position `start_pos + i` and must mask future keys `j > start_pos + i`.
+  - **Initial / chunked prefill (`S > 1`):** Uses an upper-triangular mask `torch.triu(..., diagonal=start_pos + 1)` over `[S, total_len]`.
+  - **Single-token decode (`S == 1`):** The lone query sits at `total_len - 1`, so every key in `[0, total_len - 1]` is in its causal past or self—skipping the mask altogether avoids allocating a `[1, total_len]` boolean tensor every step.
+
+**Q: Why is `ContiguousKVCache` still memory-inefficient for multi-request serving even after eliminating $O(N^2)$ recomputation?**
+- **A:** Contiguous caching reserves `max_seq_len` slots upfront per sequence in the batch (`24.0 MiB` per request for `max_seq_len=2048` on `Qwen2.5-0.5B`; `192.0 MiB` at `batch=8`). Short prompts/replies waste most of their reserved tail (**internal fragmentation**), and varying request lengths leave awkward gaps when slots are freed (**external fragmentation**)—both solved by **PagedAttention** (Milestone 4).
