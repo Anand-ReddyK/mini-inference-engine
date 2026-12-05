@@ -32,14 +32,14 @@
     - `models/layers.py` (offset-aware `RotaryEmbedding.get_cos_sin` + `cached_grouped_query_attention`)
   - **Runnable check:** `.venv/bin/python -m engine.tests.test_kv_cache` allocates a `batch=1, max_seq_len=2048` buffer on `cuda`, verifies exact shape `(24, 2, 1, 2, 2048, 64)`, `12,288 B/tok` (`24.0 MiB` allocated), matches `torch.cuda.memory_allocated()` delta, and validates sequential `5`-token prefill + `3`-token decode slot writes + cached attention equivalence.
 
-- [ ] **Session 2: Split `prefill()` / `decode_step()` & M2 Logit/Token Equivalence (`models/qwen2.py`)**
+- [x] **Session 2: Split `prefill()` / `decode_step()` & M2 Logit/Token Equivalence (`models/qwen2.py`)**
   - **Problem & concepts:**
     - Refactoring `QwenModel` to add a shared KV-aware layer loop (`_forward_with_kv`) exposed through two explicit entry points: `prefill(input_ids, kv_cache)` (processes `[B, T_p]` in parallel, returns `[B, 1, vocab_size]` logits for the last prompt token) and `decode_step(token_ids, start_pos, kv_cache)` (processes `[B, 1]`, returns `[B, 1, vocab_size]` logits).
     - Keeping M2's stateless `forward()` untouched so both execution paths can be compared step-by-step in the same script.
     - Understanding why `FP16` GEMM (`M = T_p`) vs. `FP16` GEMV (`M = 1`) accumulation order can differ by `~1e-3` in raw logits while producing identical greedy token sequences.
   - **Target modules:**
     - `models/qwen2.py` (add `_forward_block_cached`, `_forward_with_kv`, `prefill()`, `decode_step()`, and `--check-kv-equivalence` CLI verification)
-  - **Runnable check:** `.venv/bin/python -m models.qwen2 --check-kv-equivalence` runs M2 stateless `forward()` and M3 `prefill()` + `decode_step()` side-by-side for `16` greedy steps, asserts 100% identical token IDs, and prints per-step max `|logit_M3 - logit_M2|` and KV cache occupancy (`seq_len` & `MiB`).
+  - **Runnable check:** `.venv/bin/python -m models.qwen2 --check-kv-equivalence` runs stateless `forward()` and KV-cached `prefill()` + `decode_step()` side-by-side for `16` greedy steps, asserts 100% identical token IDs, and prints per-step max `|logit_cached - logit_stateless|` and KV cache occupancy (`seq_len` & `MiB`).
 
 - [ ] **Session 3: KV-Cached Streaming Runner, TTFT/TPOT Profiling & Roofline Audit (`runners/kv_generate.py`)**
   - **Problem & concepts:**
@@ -64,6 +64,15 @@
   - **5+3 prefill/decode smoke check:** `seq_len = 8`, `used = 96.0 KiB` (`0.39%` utilized of `24.00 MiB` reserved).
   - **Real Layer-0 equivalence (`Qwen2.5-0.5B-Instruct`, 5-token prefill + 3 single-token decodes vs. 8-token stateless `grouped_query_attention`):** `max_diff = 0.000139`, `mean_diff = 0.000008` (`torch.allclose` PASS within `1e-3`).
 
+### Session 2 — Split `prefill()` / `decode_step()` & Stateless Equivalence (`models/qwen2.py`)
+- **What we built:**
+  - [models/qwen2.py](../models/qwen2.py) adding `_forward_block_cached`, shared `_forward_with_kv`, `prefill(input_ids, kv_cache)`, and `decode_step(next_token_ids, start_pos, kv_cache)` while preserving the stateless `forward()` baseline untouched.
+  - Added `--check-kv-equivalence` (`_check_kv_equivalence`) using clean domain naming (`stateless_*` vs. `cached_*`) to verify token-by-token parity over `16` greedy steps.
+- **Verified outputs (`python -m models.qwen2 --check-kv-equivalence`):**
+  - **Prefill (`step 0`, `42` prompt tokens):** `stateless=38, cached=38`, `max_logit_diff=0.00000`, `mean_diff=0.000000` (exact match because both paths execute the same `M=42` GEMM).
+  - **Decode (`steps 1..15`, `pos 42..56`):** 100% identical greedy token IDs (`16/16` match; `'GPGPU (Graphics Processing Unit) hardware accelerators excel at matrix multiplication due'`), with `max_logit_diff` ranging `0.02539–0.11523` (`mean_diff` `0.003921–0.027590`) from `M=1` GEMV vs. `M=T` GEMM `FP16` accumulation order.
+  - **Memory accounting:** `KV occupancy = 57/58 tokens (684.0 KiB)`, `Peak VRAM = 962.6 MiB`.
+
 ---
 
 ## Project Walkthrough Q&As
@@ -74,6 +83,10 @@
    - **A:** [engine/tests/test_kv_cache.py](../engine/tests/test_kv_cache.py) measured the exact `torch.cuda.memory_allocated()` delta (`24.00 MiB` = `25,165,824 B` for `batch=1, max_seq_len=2048` at `12,288 B/tok`) and verified sequential `5`-token prefill + `3`-token decode writes (`seq_len=8`, `96.0 KiB` used = `0.39%` utilization). We also cross-checked real `Qwen2.5-0.5B-Instruct` Layer-0 `cached_grouped_query_attention` (`5+3` steps) against Milestone 2's stateless `grouped_query_attention` (`max_diff = 0.000139`, `mean_diff = 0.000008`).
 3. **Q: Why did you reserve `24.00 MiB` upfront with `torch.empty` and only clear `self.seq_len = 0` on `reset()`?**
    - **A:** Pre-allocating avoids per-token `torch.cat` reallocations and allocator fragmentation during decode. Using `torch.empty` avoids an unnecessary `24 MiB` zero-fill write, and `reset()` is $O(1)$ because `update()` always overwrites `[start_pos : end_pos]` before attention reads `[:end_pos]`. At `seq_len = 8`, `99.61%` of that `24 MiB` slab sits idle—which directly motivates Milestone 4's 16-token paged KV blocks.
+4. **Q: How did you structure `QwenModel` so `prefill()` and `decode_step()` don't duplicate the 24-layer loop while still keeping Milestone 2's stateless path intact?**
+   - **A:** Both `prefill(input_ids, kv_cache)` and `decode_step(next_token_ids, start_pos, kv_cache)` validate their phase preconditions (`kv_cache.reset()` at `start_pos=0` vs. `[B, 1]` shape check) and delegate to a single shared `_forward_with_kv(..., last_token_only=True)` helper. Keeping `forward()` separate and untouched lets `--check-kv-equivalence` cross-check both paths step-by-step inside the same process.
+5. **Q: Why was `step 0` (`prefill`) `max_logit_diff = 0.00000` while `steps 1..15` (`decode_step`) had `max_logit_diff = 0.025–0.115` even though every token matched?**
+   - **A:** At `step 0` (`T=42`), both stateless `forward()` and `prefill()` run the exact same `M=42` GEMMs, producing bitwise-identical logits (`0.00000`). During `steps 1..15`, stateless `forward()` runs `M=43..57` GEMMs whereas `decode_step()` runs `M=1` GEMVs; different `cuBLAS` reduction/tiling orders cause small `FP16` rounding differences (`0.004–0.028` mean diff) without changing greedy `argmax` selections.
 
 ---
 
@@ -89,3 +102,11 @@
 
 **Q: Why is `ContiguousKVCache` still memory-inefficient for multi-request serving even after eliminating $O(N^2)$ recomputation?**
 - **A:** Contiguous caching reserves `max_seq_len` slots upfront per sequence in the batch (`24.0 MiB` per request for `max_seq_len=2048` on `Qwen2.5-0.5B`; `192.0 MiB` at `batch=8`). Short prompts/replies waste most of their reserved tail (**internal fragmentation**), and varying request lengths leave awkward gaps when slots are freed (**external fragmentation**)—both solved by **PagedAttention** (Milestone 4).
+
+**Q: Why is LLM `prefill` compute-bound while single-batch `decode` is memory-bandwidth-bound, even though both execute the exact same Transformer weights?**
+- **A:** For a linear layer `[M, K] @ [K, N]` in `FP16` (`2` bytes/param), compute is $2 M K N$ FLOPs while weight traffic is $2 K N$ bytes (ignoring tiny `[M, K]` activations when $M \ll N$), giving **arithmetic intensity** $\approx M$ FLOPs/byte.
+  - **Prefill (`M = B · T_p`, e.g. `42`–`512`):** Arithmetic intensity is tens to hundreds of FLOPs/byte—exceeding the GPU's ridge point (`compute FLOP/s ÷ memory BW`), so execution is gated by ALU/Tensor-Core FLOP/s (**compute-bound**, governing **TTFT**).
+  - **Decode (`M = B = 1`):** Arithmetic intensity collapses to `~1` FLOP/byte—every `~950 MiB` of weights must still be streamed from GDDR6 just to advance 1 token, so execution is gated by memory bandwidth (**memory-bandwidth-bound**, governing **TPOT**).
+
+**Q: Why should `last_token_only=True` slice `h[:, -1:, :]` (keeping 3D) rather than `h[:, -1, :]` (collapsing to 2D)?**
+- **A:** Indexing with integer `-1` drops the sequence axis (`[B, T, D]` → `[B, D]`), making `lm_head` return `[B, vocab_size]`. Downstream code expecting `[B, 1, vocab_size]` (`logits[0, -1]`) then silently indexes a single scalar logit (`logits[0, -1]`) instead of the `[vocab_size]` vector—turning `argmax` into `0` and broadcasting errors instead of failing fast. Using the slice `-1:` preserves rank `[B, 1, D]` → `[B, 1, vocab_size]`.
