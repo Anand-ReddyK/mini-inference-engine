@@ -41,7 +41,7 @@
     - `models/qwen2.py` (add `_forward_block_cached`, `_forward_with_kv`, `prefill()`, `decode_step()`, and `--check-kv-equivalence` CLI verification)
   - **Runnable check:** `.venv/bin/python -m models.qwen2 --check-kv-equivalence` runs stateless `forward()` and KV-cached `prefill()` + `decode_step()` side-by-side for `16` greedy steps, asserts 100% identical token IDs, and prints per-step max `|logit_cached - logit_stateless|` and KV cache occupancy (`seq_len` & `MiB`).
 
-- [ ] **Session 3: KV-Cached Streaming Runner, TTFT/TPOT Profiling & Roofline Audit (`runners/kv_generate.py`)**
+- [x] **Session 3: KV-Cached Streaming Runner, TTFT/TPOT Profiling & Roofline Audit (`runners/kv_generate.py`)**
   - **Problem & concepts:**
     - Building the Milestone 3 streaming runner (`runners/kv_generate.py`) with `ContiguousKVCache`, `prefill()`, `decode_step()`, and `sample_next_token`, reporting **TTFT** (ms), **TPOT** (mean / p50 / p95 ms and `tok/s`), peak VRAM, and KV pool utilization (`used_bytes / memory_bytes` highlighting contiguous internal fragmentation).
     - Running a side-by-side scaling benchmark (`32 -> 1024` context tokens) comparing M2's $O(N^2)$ full-prefix recomputation against M3's flat $O(1)$-weight-read per-token decode.
@@ -73,6 +73,26 @@
   - **Decode (`steps 1..15`, `pos 42..56`):** 100% identical greedy token IDs (`16/16` match; `'GPGPU (Graphics Processing Unit) hardware accelerators excel at matrix multiplication due'`), with `max_logit_diff` ranging `0.02539–0.11523` (`mean_diff` `0.003921–0.027590`) from `M=1` GEMV vs. `M=T` GEMM `FP16` accumulation order.
   - **Memory accounting:** `KV occupancy = 57/58 tokens (684.0 KiB)`, `Peak VRAM = 962.6 MiB`.
 
+### Session 3 — KV-Cached Streaming Runner, TTFT/TPOT Profiling & Roofline Audit (`runners/kv_generate.py`)
+- **What we built:**
+  - [runners/kv_generate.py](../runners/kv_generate.py) implementing `stream_generate_kv` (warmed-up `TTFT`, per-step `TPOT` mean/p50/p95, GDDR6 roofline audit, KV data read/GQA expansion overhead, and internal fragmentation reporting) and `profile_decode` (`--compare-naive` running the stateless sweep *before* allocating `ContiguousKVCache` so both modes report true isolated Peak VRAM).
+- **Verified outputs (`python -m runners.kv_generate`):**
+  - **Streaming generation (`42` prompt tokens → `128` generated, `final context = 170`):**
+    - Total wall time **`2.74 s` (`46.77 tok/s` end-to-end)** — **`11.25×` faster** than Milestone 2's `30.82 s` (`4.15 tok/s`).
+    - **`TTFT (prefill)`:** `129.88 ms` (`42` tokens).
+    - **`TPOT (decode)`:** `mean = 20.35 ms (49.14 tok/s)`, `p50 = 20.29 ms`, `p95 = 21.13 ms`, `first = 22.01 ms`, `last = 19.87 ms`.
+    - **Roofline audit:** `weights = 942.3 MiB`, ideal @ `163.5 GB/s` = `6.04 ms (165.5 tok/s)`, `BW util = 29.7%`, **`launch/framework gap ≈ 14.31 ms/tok`** (~70% of eager decode latency is CPU Python/PyTorch dispatch across 24 layers → motivates Milestone 8 CUDA Graphs).
+    - **KV data/step:** `12.0 KiB/tok`, `avg read = 1.24 MiB/step`, `final read = 1.99 MiB` (`0.21%` of weights; PyTorch `7×` GQA expand = `13.95 MiB`).
+    - **KV VRAM budget:** `used = 2028.0 KiB` (`169` cached slots; `128th` token was emitted on step `127` without a `128th` `decode_step`) out of `24.00 MiB` reserved = **`8.25%` used, `91.75%` internal fragmentation** (`Peak VRAM = 984.2 MiB`).
+- **Verified scaling (`python -m runners.kv_generate --compare-naive`, `KV buffer = 12.05 MiB [max_seq=1028]`):**
+  - Baselines: `stateless = 951.0 MiB` | `with KV buffer = 963.0 MiB`.
+  - `SeqLen 32`: Stateless `107.69 ms (9.29 tok/s)`, `959.9 (+8.9)` vs. KV `19.71 ms (50.74 tok/s)`, `0.38 MiB` KV read, `971.1 (+8.1)` → **`5.46×`**.
+  - `SeqLen 64`: Stateless `104.33 ms (9.59 tok/s)`, `961.0 (+10.1)` vs. KV `19.51 ms (51.25 tok/s)`, `0.75 MiB` KV read, `971.1 (+8.1)` → **`5.35×`**.
+  - `SeqLen 128`: Stateless `208.62 ms (4.79 tok/s)`, `965.2 (+14.3)` vs. KV `17.65 ms (56.67 tok/s)`, `1.50 MiB` KV read, `971.3 (+8.3)` → **`11.82×`**.
+  - `SeqLen 256`: Stateless `401.77 ms (2.49 tok/s)`, `970.7 (+19.7)` vs. KV `17.69 ms (56.52 tok/s)`, `3.00 MiB` KV read, `971.7 (+8.7)` → **`22.71×`**.
+  - `SeqLen 512`: Stateless `830.39 ms (1.20 tok/s)`, `983.3 (+32.3)` vs. KV `17.67 ms (56.60 tok/s)`, `6.00 MiB` KV read, `972.6 (+9.6)` → **`47.00×`**.
+  - `SeqLen 1024`: Stateless `1784.89 ms (0.56 tok/s)`, `1072.4 (+121.5)` vs. KV `18.10 ms (55.24 tok/s)`, `12.00 MiB` KV read, `974.6 (+11.6)` → **`98.59×`** (and KV decode uses **`97.8 MiB` less total VRAM** than stateless, while KV activation delta grows only `+3.5 MiB` from `32 -> 1024`—matching `2 * 14 * 1024 * 64 * 2 B = 3.50 MiB` per-layer `7×` GQA expansion).
+
 ---
 
 ## Project Walkthrough Q&As
@@ -87,6 +107,10 @@
    - **A:** Both `prefill(input_ids, kv_cache)` and `decode_step(next_token_ids, start_pos, kv_cache)` validate their phase preconditions (`kv_cache.reset()` at `start_pos=0` vs. `[B, 1]` shape check) and delegate to a single shared `_forward_with_kv(..., last_token_only=True)` helper. Keeping `forward()` separate and untouched lets `--check-kv-equivalence` cross-check both paths step-by-step inside the same process.
 5. **Q: Why was `step 0` (`prefill`) `max_logit_diff = 0.00000` while `steps 1..15` (`decode_step`) had `max_logit_diff = 0.025–0.115` even though every token matched?**
    - **A:** At `step 0` (`T=42`), both stateless `forward()` and `prefill()` run the exact same `M=42` GEMMs, producing bitwise-identical logits (`0.00000`). During `steps 1..15`, stateless `forward()` runs `M=43..57` GEMMs whereas `decode_step()` runs `M=1` GEMVs; different `cuBLAS` reduction/tiling orders cause small `FP16` rounding differences (`0.004–0.028` mean diff) without changing greedy `argmax` selections.
+6. **Q: With KV caching eliminating $O(N^2)$ recomputation, why did `TPOT` plateau at `~18–20 ms/tok` (`49–57 tok/s`) instead of hitting your GTX 1650 SUPER's `~165.5 tok/s` (`6.04 ms`) GDDR6 bandwidth ceiling?**
+   - **A:** Our roofline audit isolated a **`~14.31 ms/tok` launch/framework gap** (`29.7%` GDDR6 utilization). Even when each `M=1` GPU kernel finishes in microseconds, eager PyTorch dispatches ~300+ Python/CUDA ops sequentially across 24 layers every token (`RMSNorm`, `Q/K/V`, `RoPE`, `KV update`, `repeat_interleave`, `matmul`, `softmax`, `SwiGLU`). Eliminating this CPU dispatch bottleneck is the exact goal of **CUDA Graphs** (Milestone 8).
+7. **Q: How did `--compare-naive` prove KV caching saves both latency AND peak VRAM at `SeqLen = 1024`?**
+   - **A:** By running the stateless sweep *before* allocating the `12.05 MiB` `ContiguousKVCache`, both paths reported isolated `max_memory_allocated()`. At `SeqLen = 32`, stateless used slightly less VRAM (`959.9` vs `971.1 MiB`), but by `SeqLen = 1024` stateless jumped to `1072.4 MiB` (`+121.5 MiB` quadratic $O(T^2)$ attention-score activations) and `0.56 tok/s`, while KV decode stayed at **`974.6 MiB`** (`97.8 MiB` *less* total VRAM) and **`55.24 tok/s`** (**`98.59×` speedup**).
 
 ---
 
@@ -110,3 +134,11 @@
 
 **Q: Why should `last_token_only=True` slice `h[:, -1:, :]` (keeping 3D) rather than `h[:, -1, :]` (collapsing to 2D)?**
 - **A:** Indexing with integer `-1` drops the sequence axis (`[B, T, D]` → `[B, D]`), making `lm_head` return `[B, vocab_size]`. Downstream code expecting `[B, 1, vocab_size]` (`logits[0, -1]`) then silently indexes a single scalar logit (`logits[0, -1]`) instead of the `[vocab_size]` vector—turning `argmax` into `0` and broadcasting errors instead of failing fast. Using the slice `-1:` preserves rank `[B, 1, D]` → `[B, 1, vocab_size]`.
+
+**Q: What is the difference between `TTFT` and `TPOT` / `ITL`, and which hardware resources bottleneck each?**
+- **A:**
+  - **`TTFT` (Time To First Token):** Latency from receiving the prompt to emitting the first output token (dominated by `prefill()`). Because prefill multiplies all $T_p$ prompt tokens at once (`M = B · T_p`), it is **compute-bound** (ALU / Tensor-Core FLOP/s; `129.88 ms` for `42` tokens on `TU116`).
+  - **`TPOT` (Time Per Output Token) / `ITL` (Inter-Token Latency):** Steady-state latency per subsequent token during `decode_step()` (`M = B`). At small batch sizes it is **memory-bandwidth-bound** (streaming weights + KV cache from GDDR6/HBM) and, in eager Python runtimes on small models, heavily exposed to **CPU kernel-launch overhead** (`~14.3 ms/tok` out of `20.35 ms` here).
+
+**Q: In PyTorch eager GQA decode, where does the extra `O(T)` activation memory and KV bandwidth amplification come from?**
+- **A:** Even though `ContiguousKVCache` only stores and reads `2` KV heads (`12.00 MiB` at `T=1024`), calling `repeat_interleave(7, dim=1)` materializes a `7×` expanded copy (`[B, 14, T, 64]`) for `K` and `V` inside each layer (`2 × 14 × 1024 × 64 × 2 B = 3.50 MiB` per layer, totaling `84.00 MiB` of expanded traffic across `24` layers—matching our observed `+3.5 MiB` activation jump from `T=32` to `1024`). A custom PagedAttention CUDA kernel (Milestone 10) eliminates both the `3.50 MiB` intermediate allocation and the `7×` global-memory write/read amplification.
