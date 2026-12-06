@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Peak Prefill Tensor Stack &amp; Scaling (32 → 4096)</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f8fafc;
+      --card: #ffffff;
+      --border: #cbd5e1;
+      --text: #0f172a;
+      --muted: #475569;
+      --primary: #2563eb;
+      --primary-fg: #ffffff;
+      --secondary: #e2e8f0;
+      --success: #16a34a;
+      --warn: #d97706;
+      --err: #dc2626;
+      --c1: #0284c7;
+      --c2: #7c3aed;
+      --c3: #0d9488;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0b1120;
+        --card: #111827;
+        --border: #334155;
+        --text: #f1f5f9;
+        --muted: #94a3b8;
+        --primary: #3b82f6;
+        --primary-fg: #ffffff;
+        --secondary: #1e293b;
+        --success: #22c55e;
+        --warn: #f59e0b;
+        --err: #ef4444;
+        --c1: #38bdf8;
+        --c2: #a78bfa;
+        --c3: #2dd4bf;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; padding: 24px 16px;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg); color: var(--text); line-height: 1.5; font-size: 14px;
+    }
+    .wrap { max-width: 900px; margin: 0 auto; display: flex; flex-direction: column; gap: 18px; }
+    .header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 12px; border-bottom: 1px solid var(--border); padding-bottom: 12px; }
+    h1 { margin: 0; font-size: 18px; }
+    .sub { font-size: 13px; color: var(--muted); }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+    .controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .pill { padding: 4px 10px; border-radius: 6px; font-size: 12px; font-weight: 600; background: var(--secondary); }
+    .stack-bar { height: 26px; width: 100%; border-radius: 6px; overflow: hidden; display: flex; border: 1px solid var(--border); background: var(--bg); }
+    .row { display: flex; justify-content: space-between; align-items: center; font-size: 13px; padding: 4px 0; }
+    .dot { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 8px; }
+    .bar-bg { height: 12px; width: 100%; background: var(--bg); border-radius: 999px; overflow: hidden; border: 1px solid var(--border); }
+    .bar-fill { height: 100%; border-radius: 999px; transition: width 0.25s ease; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    th, td { padding: 7px 8px; text-align: right; border-bottom: 1px solid var(--border); }
+    th:first-child, td:first-child { text-align: left; }
+    th { color: var(--muted); font-weight: 600; }
+    tr.active { background: var(--secondary); font-weight: 600; }
+    input[type="range"] { width: 220px; accent-color: var(--primary); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="header">
+      <div>
+        <h1>Peak Prefill Tensor Stack &amp; Activation Scaling (32 &rarr; 4096)</h1>
+        <div class="sub">Qwen2.5-0.5B-Instruct (FP16) &middot; chunk_size = 512 &middot; Measured on GTX 1650 SUPER</div>
+      </div>
+      <span id="regimeBadge" class="pill mono"></span>
+    </div>
+
+    <!-- Controls -->
+    <div class="card">
+      <div class="controls">
+        <label class="mono" style="display:flex;align-items:center;gap:12px;">
+          <span>SeqLen:</span>
+          <input id="seqSlider" type="range" min="0" max="7" value="7" />
+          <strong id="seqVal" style="font-size:16px;">4096</strong>
+        </label>
+        <div class="mono" style="font-size:13px; color:var(--muted);" id="chunkInfo"></div>
+      </div>
+    </div>
+
+    <!-- Box 1 (Top): 5 Coexisting T-wide Tensors -->
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <strong style="font-size:15px;">1. Five Coexisting T-Wide Attention Tensors (<span class="mono">models/layers.py:L161–L177</span>)</strong>
+        <span id="prefillTotal" class="mono" style="font-weight:700;color:var(--primary);"></span>
+      </div>
+      <div id="stackBar" class="stack-bar"></div>
+      <div id="tensorRows"></div>
+    </div>
+
+    <!-- Box 2 (Middle): Prefill vs Decode Bar -->
+    <div class="card">
+      <strong style="font-size:15px;">2. Measured Prefill (+Act) vs. Decode (+Act)</strong>
+      <div>
+        <div class="row mono"><span>Prefill Peak (+Act) &middot; S &le; 512</span><strong id="pVal"></strong></div>
+        <div class="bar-bg"><div id="pBar" class="bar-fill" style="background:var(--primary);"></div></div>
+      </div>
+      <div>
+        <div class="row mono"><span>Decode Peak (+Act) &middot; S = 1</span><strong id="dVal"></strong></div>
+        <div class="bar-bg"><div id="dBar" class="bar-fill" style="background:var(--success);"></div></div>
+      </div>
+      <div id="stepDelta" class="mono" style="font-size:12px;color:var(--muted);padding:8px 10px;background:var(--bg);border:1px solid var(--border);border-radius:6px;"></div>
+    </div>
+
+    <!-- Box 3 (Bottom): Full Measured Table -->
+    <div class="card" style="overflow-x:auto;">
+      <strong style="font-size:15px;">3. Verified GTX 1650 SUPER Profile Data (KV buffer = 48.05 MiB)</strong>
+      <table>
+        <thead>
+          <tr>
+            <th>SeqLen</th>
+            <th>Decode ms (tok/s)</th>
+            <th>KV Read/step</th>
+            <th>Prefill Peak (+Act)</th>
+            <th>Decode Peak (+Act)</th>
+            <th>5-Tensor Theory</th>
+          </tr>
+        </thead>
+        <tbody id="dataTable" class="mono"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <script>
+    const rows = [
+      { seq: 32,   dMs: 18.97, dTok: 52.72, kvRead: 0.38,  pPeak: 1007.9, pAct: 9.2,   dPeak: 1007.1, dAct: 8.4 },
+      { seq: 64,   dMs: 19.31, dTok: 51.79, kvRead: 0.75,  pPeak: 1009.3, pAct: 10.6,  dPeak: 1007.1, dAct: 8.4 },
+      { seq: 128,  dMs: 19.15, dTok: 52.23, kvRead: 1.50,  pPeak: 1012.3, pAct: 13.6,  dPeak: 1007.3, dAct: 8.6 },
+      { seq: 256,  dMs: 19.20, dTok: 52.10, kvRead: 3.00,  pPeak: 1016.0, pAct: 17.3,  dPeak: 1007.7, dAct: 9.0 },
+      { seq: 512,  dMs: 18.97, dTok: 52.70, kvRead: 6.00,  pPeak: 1031.8, pAct: 33.1,  dPeak: 1008.6, dAct: 9.9 },
+      { seq: 1024, dMs: 18.68, dTok: 53.53, kvRead: 12.00, pPeak: 1062.0, pAct: 63.3,  dPeak: 1010.6, dAct: 11.9 },
+      { seq: 2048, dMs: 18.06, dTok: 55.38, kvRead: 24.00, pPeak: 1121.8, pAct: 123.1, dPeak: 1014.0, dAct: 15.3 },
+      { seq: 4096, dMs: 19.49, dTok: 51.31, kvRead: 48.00, pPeak: 1242.3, pAct: 243.6, dPeak: 1021.6, dAct: 22.9 }
+    ];
+
+    const slider = document.getElementById("seqSlider");
+    const seqVal = document.getElementById("seqVal");
+    const chunkInfo = document.getElementById("chunkInfo");
+    const regimeBadge = document.getElementById("regimeBadge");
+    const prefillTotal = document.getElementById("prefillTotal");
+    const stackBar = document.getElementById("stackBar");
+    const tensorRows = document.getElementById("tensorRows");
+    const pVal = document.getElementById("pVal");
+    const dVal = document.getElementById("dVal");
+    const pBar = document.getElementById("pBar");
+    const dBar = document.getElementById("dBar");
+    const stepDelta = document.getElementById("stepDelta");
+    const dataTable = document.getElementById("dataTable");
+
+    function calcFive(seq) {
+      const T = seq - 1;
+      const S = Math.min(512, T);
+      const gqa = (2 * 14 * T * 64 * 2) / (1024 ** 2);
+      const mask = (S * T * 1) / (1024 ** 2);
+      const scores = (14 * S * T * 2) / (1024 ** 2);
+      const softmax = (14 * S * T * 4) / (1024 ** 2);
+      const probs = (14 * S * T * 2) / (1024 ** 2);
+      return { T, S, gqa, mask, scores, softmax, probs, sum: gqa + mask + scores + softmax + probs };
+    }
+
+    function render() {
+      const idx = Number(slider.value);
+      const r = rows[idx];
+      const f = calcFive(r.seq);
+      const chunks = Math.ceil(f.T / 512);
+
+      seqVal.textContent = String(r.seq);
+      chunkInfo.textContent = `${chunks} chunk${chunks > 1 ? "s" : ""} · last chunk S=${f.S}, T=${f.T}`;
+      regimeBadge.textContent = f.T <= 512 ? "Regime 1: S & T both grow" : "Regime 2: S=512 fixed, linear T growth";
+      prefillTotal.textContent = `Measured: +${r.pAct.toFixed(1)} MiB (${r.pPeak.toFixed(1)} MiB total)`;
+
+      const parts = [
+        { label: `F.softmax(..., float32) temp [1, 14, ${f.S}, ${f.T}]`, val: f.softmax, color: "var(--err)" },
+        { label: `scores (FP16, in-place masked) [1, 14, ${f.S}, ${f.T}]`, val: f.scores, color: "var(--warn)" },
+        { label: `.to(FP16) probs output [1, 14, ${f.S}, ${f.T}]`, val: f.probs, color: "var(--c1)" },
+        { label: `k_all + v_all (7x GQA repeat_interleave)`, val: f.gqa, color: "var(--c2)" },
+        { label: `causal_mask (bool, 1 B/cell) [${f.S}, ${f.T}]`, val: f.mask, color: "var(--c3)" }
+      ];
+
+      stackBar.innerHTML = parts.map(p => `<div style="width:${(p.val / 245 * 100).toFixed(2)}%;background:${p.color};" title="${p.label}: ${p.val.toFixed(2)} MiB"></div>`).join("");
+      tensorRows.innerHTML = parts.map(p => `
+        <div class="row mono">
+          <span><span class="dot" style="background:${p.color};"></span>${p.label}</span>
+          <strong>${p.val.toFixed(2)} MiB</strong>
+        </div>
+      `).join("") + `
+        <div class="row mono" style="border-top:1px solid var(--border);margin-top:6px;padding-top:8px;">
+          <span>Sum of 5 T-wide attention tensors (vs. measured +${r.pAct.toFixed(1)} MiB)</span>
+          <strong>${f.sum.toFixed(2)} MiB</strong>
+        </div>
+      `;
+
+      pVal.textContent = `+${r.pAct.toFixed(1)} MiB`;
+      dVal.textContent = `+${r.dAct.toFixed(1)} MiB`;
+      pBar.style.width = `${Math.min(100, (r.pAct / 250) * 100).toFixed(1)}%`;
+      dBar.style.width = `${Math.min(100, (r.dAct / 250) * 100).toFixed(1)}%`;
+
+      if (idx > 0) {
+        const prev = rows[idx - 1];
+        const prevF = calcFive(prev.seq);
+        stepDelta.textContent = `Doubling ${prev.seq} → ${r.seq}: Measured Prefill Δ = +${(r.pAct - prev.pAct).toFixed(1)} MiB (Theory Δ = +${(f.sum - prevF.sum).toFixed(2)} MiB) | Decode Δ = +${(r.dAct - prev.dAct).toFixed(1)} MiB`;
+      } else {
+        stepDelta.textContent = "At SeqLen=32, fixed PyTorch/cuBLAS/logit workspace (~8–9 MiB) dominates.";
+      }
+
+      dataTable.innerHTML = rows.map((row, i) => {
+        const tf = calcFive(row.seq);
+        return `
+          <tr class="${i === idx ? 'active' : ''}" style="cursor:pointer;" data-i="${i}">
+            <td>${row.seq}</td>
+            <td>${row.dMs.toFixed(2)} ms (${row.dTok.toFixed(2)})</td>
+            <td>${row.kvRead.toFixed(2)} MiB</td>
+            <td>${row.pPeak.toFixed(1)} (+${row.pAct.toFixed(1)})</td>
+            <td>${row.dPeak.toFixed(1)} (+${row.dAct.toFixed(1)})</td>
+            <td>${tf.sum.toFixed(2)} MiB</td>
+          </tr>
+        `;
+      }).join("");
+
+      dataTable.querySelectorAll("tr").forEach(tr => {
+        tr.addEventListener("click", () => { slider.value = tr.dataset.i; render(); });
+      });
+    }
+
+    slider.addEventListener("input", render);
+    render();
+  </script>
+</body>
+</html>

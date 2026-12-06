@@ -177,50 +177,52 @@ def profile_decode(
     iters: int = 10,
     compare_naive: bool = False,
 ) -> None:
-    """Measure KV-cached decode latency and real VRAM across context lengths (optionally vs. stateless)."""
+    """Measure prefill peak VRAM and KV-cached decode latency/VRAM across context lengths."""
     start_ev = torch.cuda.Event(enable_timing=True)
     end_ev = torch.cuda.Event(enable_timing=True)
 
     # Phase 1 (optional): Measure stateless forward() BEFORE allocating ContiguousKVCache
     # so stateless Peak VRAM reflects weights + quadratic activations with zero KV buffer.
-    naive_stats: dict[int, tuple[float, float, float, float]] = {}
+    naive_stats: dict[int, tuple[float, float, float, float] | None] = {}
+    base_stateless_mib = 0.0
     if compare_naive:
         warmup_ids = torch.ones((1, 32), device=model.device, dtype=torch.long)
         _ = model.forward(warmup_ids, last_token_only=True)
-
         torch.cuda.synchronize()
         base_stateless_mib = torch.cuda.memory_allocated() / (1024 ** 2)
 
         naive_iters = max(2, iters // 2)
         for seq_len in seq_lengths:
             full_ids = torch.ones((1, seq_len), device=model.device, dtype=torch.long)
-
-            _ = model.forward(full_ids, last_token_only=True)
-            torch.cuda.synchronize()
-
-            torch.cuda.reset_peak_memory_stats()
-            start_ev.record()
-
-            for _ in range(naive_iters):
+            try:
                 _ = model.forward(full_ids, last_token_only=True)
-            
-            end_ev.record()
-            end_ev.synchronize()
+                torch.cuda.synchronize()
 
-            naive_ms = start_ev.elapsed_time(end_ev) / naive_iters
-            naive_tok_s = 1000.0 / naive_ms
-            naive_peak_mib = torch.cuda.max_memory_allocated() / (1024 ** 2)
-            naive_act_mib = naive_peak_mib - base_stateless_mib
-            naive_stats[seq_len] = (naive_ms, naive_tok_s, naive_peak_mib, naive_act_mib)
+                torch.cuda.reset_peak_memory_stats()
+                start_ev.record()
+                for _ in range(naive_iters):
+                    _ = model.forward(full_ids, last_token_only=True)
+                end_ev.record()
+                end_ev.synchronize()
 
-    # Phase 2: Allocate ContiguousKVCache and measure KV-cached decode_step().
+                naive_ms = start_ev.elapsed_time(end_ev) / naive_iters
+                naive_tok_s = 1000.0 / naive_ms
+                naive_peak_mib = torch.cuda.max_memory_allocated() / (1024 ** 2)
+                naive_act_mib = naive_peak_mib - base_stateless_mib
+                naive_stats[seq_len] = (naive_ms, naive_tok_s, naive_peak_mib, naive_act_mib)
+            except torch.OutOfMemoryError:
+                naive_stats[seq_len] = None
+            finally:
+                del full_ids
+                torch.cuda.empty_cache()
+
+    # Phase 2: Allocate ContiguousKVCache and measure chunked prefill + decode_step().
     max_seq = max(seq_lengths) + 4
     kv_cache = ContiguousKVCache.from_config(model.config, batch_size=1, max_seq_len=max_seq)
     _warmup_kv_path(model, kv_cache)
 
     base_kv_mib = torch.cuda.memory_allocated() / (1024 ** 2)
     kv_buf_mib = kv_cache.memory_bytes() / (1024 ** 2)
-
     gqa_group = model.config.gqa_group_size
 
     next_tok = torch.ones((1, 1), device=model.device, dtype=torch.long)
@@ -232,26 +234,35 @@ def profile_decode(
         print(f"Baselines: stateless={base_stateless_mib:.1f} MiB | with KV buffer={base_kv_mib:.1f} MiB")
         print(
             f"{'SeqLen':>6s} | {'Stateless ms (tok/s)':>21s} | {'KV Decode ms (tok/s)':>21s} | "
-            f"{'Speedup':>8s} | {'KV Read/step':>12s} | {'Stateless Peak (+Act)':>21s} | {'KV Peak (+Act)':>18s}"
+            f"{'Speedup':>8s} | {'KV Read/step':>12s} | {'Stateless Peak (+Act)':>21s} | "
+            f"{'Prefill Peak (+Act)':>21s} | {'Decode Peak (+Act)':>20s}"
         )
-        print("-" * 123)
+        print("-" * 150)
     else:
-        print(f"{'SeqLen':>6s} | {'KV Decode ms (tok/s)':>21s} | {'KV Read/step':>12s} | {'KV Peak (+Act)':>18s}")
-        print("-" * 66)
+        print(
+            f"{'SeqLen':>6s} | {'KV Decode ms (tok/s)':>21s} | {'KV Read/step':>12s} | "
+            f"{'Prefill Peak (+Act)':>21s} | {'Decode Peak (+Act)':>20s}"
+        )
+        print("-" * 92)
 
     for seq_len in seq_lengths:
         prefix_ids = torch.ones((1, seq_len - 1), device=model.device, dtype=torch.long)
+
+        # Measure chunked prefill peak VRAM separately before decode_step.
+        torch.cuda.synchronize()
+        torch.cuda.reset_peak_memory_stats()
         _ = model.prefill(prefix_ids, kv_cache)
+        torch.cuda.synchronize()
+        prefill_peak_mib = torch.cuda.max_memory_allocated() / (1024 ** 2)
+        prefill_act_mib = prefill_peak_mib - base_kv_mib
 
         _ = model.decode_step(next_tok, start_pos=seq_len - 1, kv_cache=kv_cache)
         torch.cuda.synchronize()
 
         torch.cuda.reset_peak_memory_stats()
-
         start_ev.record()
         for _ in range(iters):
             _ = model.decode_step(next_tok, start_pos=seq_len - 1, kv_cache=kv_cache)
-        
         end_ev.record()
         end_ev.synchronize()
 
@@ -262,19 +273,28 @@ def profile_decode(
         kv_read_mib = (seq_len * kv_cache.bytes_per_token()) / (1024 ** 2)
 
         kv_perf = f"{kv_ms:7.2f} ms ({kv_tok_s:6.2f})"
+        prefill_mem = f"{prefill_peak_mib:6.1f} (+{prefill_act_mib:5.1f})"
         kv_mem = f"{kv_peak_mib:6.1f} (+{kv_act_mib:5.1f})"
 
         if compare_naive:
-            naive_ms, naive_tok_s, naive_peak_mib, naive_act_mib = naive_stats[seq_len]
-            speedup = naive_ms / kv_ms
-            naive_perf = f"{naive_ms:7.2f} ms ({naive_tok_s:6.2f})"
-            naive_mem = f"{naive_peak_mib:6.1f} (+{naive_act_mib:5.1f})"
+            stat = naive_stats[seq_len]
+            if stat is None:
+                naive_perf = "OOM (>VRAM)"
+                speedup_str = "N/A"
+                naive_mem = "OOM"
+            else:
+                naive_ms, naive_tok_s, naive_peak_mib, naive_act_mib = stat
+                naive_perf = f"{naive_ms:7.2f} ms ({naive_tok_s:6.2f})"
+                speedup_str = f"{naive_ms / kv_ms:7.2f}x"
+                naive_mem = f"{naive_peak_mib:6.1f} (+{naive_act_mib:5.1f})"
+
             print(
                 f"{seq_len:6d} | {naive_perf:>21s} | {kv_perf:>21s} | "
-                f"{speedup:7.2f}x | {kv_read_mib:8.2f} MiB | {naive_mem:>21s} | {kv_mem:>18s}"
+                f"{speedup_str:>8s} | {kv_read_mib:8.2f} MiB | {naive_mem:>21s} | "
+                f"{prefill_mem:>21s} | {kv_mem:>20s}"
             )
         else:
-            print(f"{seq_len:6d} | {kv_perf:>21s} | {kv_read_mib:8.2f} MiB | {kv_mem:>18s}")
+            print(f"{seq_len:6d} | {kv_perf:>21s} | {kv_read_mib:8.2f} MiB | {prefill_mem:>21s} | {kv_mem:>20s}")
 
 
 def main() -> None:

@@ -24,7 +24,7 @@ Read the target file(s) before teaching anything. Break the code into an ordered
 Check what rendering capabilities your current environment has:
 
 - **Inline chat visuals available** (e.g., your environment has an inline HTML/UI widget skill or artifact embed tool):
-  Load and follow that visual skill to render **one focused interactive HTML visual per step** directly inside the conversation.
+  Load and follow that visual skill to render **one focused interactive HTML visual per step** (inline when a single compact panel fits cleanly, or as a standalone side-pane artifact when multiple stacked panels need full breathing room).
 - **Terminal or text-only chat** (no inline HTML rendering in chat):
   Write **self-contained HTML documents** on disk (e.g., inside a dedicated `visuals/` or scratch folder) that the user can open in a browser beside the terminal:
   - Default to **one HTML document per code file** being explained, appending or revealing a new step section/tab as the conversation reaches each step.
@@ -50,7 +50,7 @@ Keep every visual self-contained and effortless to read in any browser or chat f
 - **Motion over static boxes:** Include interactive controls (step beats, a slider, a toggle, or Play/Pause) with smooth CSS/SVG transitions so the user watches shapes split, rotate, mask, or blend.
 - **Zero-assumption portability:** Write plain HTML + inline CSS + inline JS (only use external helpers when your environment explicitly provides and allowlists them). Support both light and dark appearances cleanly (`prefers-color-scheme` or host theme variables when present).
 - **Exact toy math:** Compute numbers honestly from the toy input in JS or verify them first, and label toy examples clearly as illustrative.
-- **Compact & legible:** Keep text ≥ 12px, avoid crowded tables, and keep inline visuals compact enough to view without nested scrollbars.
+- **Spacious vertical stacking & legibility:** Keep text ≥ 12px, avoid crowded tables or cramming multiple boxes side-by-side into narrow columns. Stack distinct panels vertically (above and below) with generous sizing so charts, axis labels, and numbers stay roomy and readable; whenever stacked panels exceed inline height limits, deliver as a standalone side-pane HTML artifact instead of shrinking or clipping content.
 
 ## 5. Wrap up
 

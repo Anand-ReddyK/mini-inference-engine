@@ -1,0 +1,417 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>GDDR6 Bandwidth (163.5 GB/s), Chunk Size &amp; Crossover Explorer</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f8fafc;
+      --card: #ffffff;
+      --border: #cbd5e1;
+      --text: #0f172a;
+      --muted: #475569;
+      --primary: #2563eb;
+      --primary-fg: #ffffff;
+      --secondary: #e2e8f0;
+      --success: #16a34a;
+      --warn: #d97706;
+      --err: #dc2626;
+      --c3: #0d9488;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0b1120;
+        --card: #111827;
+        --border: #334155;
+        --text: #f1f5f9;
+        --muted: #94a3b8;
+        --primary: #3b82f6;
+        --primary-fg: #ffffff;
+        --secondary: #1e293b;
+        --success: #22c55e;
+        --warn: #f59e0b;
+        --err: #ef4444;
+        --c3: #2dd4bf;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; padding: 24px 16px;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg); color: var(--text); line-height: 1.5; font-size: 14px;
+    }
+    .wrap { max-width: 960px; margin: 0 auto; display: flex; flex-direction: column; gap: 18px; }
+    .header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; border-bottom: 1px solid var(--border); padding-bottom: 12px; }
+    h1 { margin: 0; font-size: 18px; }
+    .sub { font-size: 13px; color: var(--muted); }
+    .tabs { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+    .tabs button { border: 0; padding: 7px 14px; cursor: pointer; font-size: 13px; background: transparent; color: var(--muted); }
+    .tabs button.active { background: var(--primary); color: var(--primary-fg); font-weight: 600; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+    .ctrl-bar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    select { padding: 5px 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font-family: inherit; }
+    .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; }
+    .kpi { padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); }
+    .kpi .lbl { font-size: 12px; color: var(--muted); }
+    .kpi .val { font-size: 16px; font-weight: 700; margin: 2px 0; }
+    .kpi .sub { font-size: 12px; }
+    .bar { height: 22px; width: 100%; border-radius: 6px; overflow: hidden; display: flex; border: 1px solid var(--border); background: var(--bg); }
+    .pill { padding: 4px 10px; border-radius: 6px; font-size: 12px; font-weight: 700; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    th, td { padding: 7px 8px; text-align: right; border-bottom: 1px solid var(--border); }
+    th:first-child, td:first-child { text-align: left; font-weight: 600; }
+    th { color: var(--muted); }
+    .sel-cell { background: var(--secondary); font-weight: 700; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="header">
+      <div>
+        <h1>GDDR6 Bandwidth (`163.5 GB/s`), Chunk Size &amp; Crossover Explorer</h1>
+        <div class="sub">Qwen2.5-0.5B-Instruct (FP16: 682.6 MiB layers + 259.7 MiB lm_head) &middot; GTX 1650 SUPER</div>
+      </div>
+      <div class="tabs">
+        <button id="tabPrefill" type="button" class="active">Prefill (chunk_size)</button>
+        <button id="tabDecode" type="button">Decode (SeqLen &times; Batch)</button>
+      </div>
+    </div>
+
+    <!-- Controls -->
+    <div class="card">
+      <div class="ctrl-bar mono" style="font-size:13px;">
+        <div id="ctrlPrefill" style="display:flex;flex-wrap:wrap;gap:16px;align-items:center;">
+          <label>SeqLen (T):
+            <select id="pSeq">
+              <option value="512">512</option>
+              <option value="1024">1024</option>
+              <option value="2048">2048</option>
+              <option value="4096" selected>4096</option>
+              <option value="8192">8192</option>
+              <option value="16384">16384</option>
+              <option value="32768">32768</option>
+            </select>
+          </label>
+          <label>chunk_size (S):
+            <select id="pChunk">
+              <option value="1">1</option>
+              <option value="8">8</option>
+              <option value="16">16</option>
+              <option value="32">32</option>
+              <option value="64">64</option>
+              <option value="128">128</option>
+              <option value="256">256</option>
+              <option value="512" selected>512</option>
+              <option value="1024">1024</option>
+              <option value="2048">2048</option>
+              <option value="999999">Mono (T)</option>
+            </select>
+          </label>
+        </div>
+
+        <div id="ctrlDecode" style="display:none;flex-wrap:wrap;gap:16px;align-items:center;">
+          <label>Context (T):
+            <select id="dSeq">
+              <option value="32">32</option>
+              <option value="256">256</option>
+              <option value="1024">1024</option>
+              <option value="4096" selected>4096</option>
+              <option value="8192">8192</option>
+              <option value="16384">16384</option>
+              <option value="32768">32768</option>
+            </select>
+          </label>
+          <label>Batch (B):
+            <select id="dBatch">
+              <option value="1" selected>1</option>
+              <option value="4">4</option>
+              <option value="8">8</option>
+              <option value="16">16</option>
+            </select>
+          </label>
+          <label style="cursor:pointer;">
+            <input id="dRawKv" type="checkbox" style="accent-color:var(--primary);" /> Zero-copy GQA (no 7&times; copy)
+          </label>
+        </div>
+
+        <span id="regimePill" class="pill"></span>
+      </div>
+    </div>
+
+    <!-- Box 1 (Top): Metrics & Latency Split -->
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+        <strong id="leftTitle" style="font-size:15px;"></strong>
+        <span id="totalTime" class="mono" style="font-weight:700;color:var(--primary);"></span>
+      </div>
+      <div class="kpis mono">
+        <div class="kpi"><div class="lbl" id="k1Label"></div><div class="val" id="k1Val"></div><div class="sub" id="k1Sub"></div></div>
+        <div class="kpi"><div class="lbl" id="k2Label"></div><div class="val" id="k2Val"></div><div class="sub" id="k2Sub"></div></div>
+        <div class="kpi"><div class="lbl" id="k3Label"></div><div class="val" id="k3Val"></div><div class="sub" id="k3Sub"></div></div>
+        <div class="kpi"><div class="lbl" id="k4Label"></div><div class="val" id="k4Val"></div><div class="sub" id="k4Sub"></div></div>
+      </div>
+      <div class="mono" style="font-size:12px;">
+        <div id="latBar" class="bar"></div>
+        <div id="latLegend" style="display:flex;flex-wrap:wrap;gap:16px;margin-top:6px;color:var(--muted);"></div>
+      </div>
+    </div>
+
+    <!-- Box 2 (Middle): Full-Width Curve Chart -->
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+        <strong id="chartTitle" style="font-size:15px;"></strong>
+        <span id="chartSub" class="mono" style="font-size:12px;color:var(--muted);"></span>
+      </div>
+      <svg id="svgChart" viewBox="0 0 720 245" style="width:100%;height:auto;overflow:visible;"></svg>
+      <div id="crossoverNote" class="mono" style="font-size:12px;padding:10px 12px;background:var(--bg);border:1px solid var(--border);border-radius:6px;"></div>
+    </div>
+
+    <!-- Box 3 (Bottom): Full Reference Matrix -->
+    <div class="card" style="overflow-x:auto;">
+      <strong id="matrixTitle" style="font-size:15px;"></strong>
+      <table>
+        <thead id="matrixHead" class="mono"></thead>
+        <tbody id="matrixBody" class="mono"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <script>
+    const BW_BYTES_PER_MS = 163.5 * 1e6;
+    const LAYER_W_BYTES = 682.6 * 1024 * 1024;
+    const ALL_W_BYTES = 942.3 * 1024 * 1024;
+    const LM_HEAD_BYTES = 259.7 * 1024 * 1024;
+    const KV_BYTES_PER_TOK = 12 * 1024;
+    const DISPATCH_MS = 14.3;
+    const COMPUTE_MS_PER_TOK = 1.59;
+
+    let mode = "prefill";
+    const el = (id) => document.getElementById(id);
+
+    function fmtTime(ms) {
+      return ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${ms.toFixed(1)} ms`;
+    }
+
+    function calcPrefill(T, rawS) {
+      const S = Math.min(T, rawS);
+      const chunks = Math.ceil(T / S);
+      const wBytes = chunks * LAYER_W_BYTES + LM_HEAD_BYTES;
+      const kvReReadBytes = S * KV_BYTES_PER_TOK * (chunks * (chunks - 1) / 2);
+      const bwMs = (wBytes + kvReReadBytes) / BW_BYTES_PER_MS;
+      const launchMs = chunks * DISPATCH_MS;
+      const effComputeToks = chunks * Math.ceil(S / 64) * 64;
+      const compMs = effComputeToks * COMPUTE_MS_PER_TOK;
+      const totalMs = Math.max(bwMs, compMs) + launchMs;
+      // 8 B/cell during F.softmax(scores, fp32).to(fp16) when scores + fp32 + fp16 overlap
+      const attnVramMib = (8 * 14 * S * T) / (1024 ** 2);
+      return { S, chunks, wGib: wBytes / (1024 ** 3), kvReReadMib: kvReReadBytes / (1024 ** 2), bwMs, launchMs, compMs, totalMs, attnVramMib };
+    }
+
+    function calcDecode(T, B, noGqaCopy) {
+      const wMs = ALL_W_BYTES / BW_BYTES_PER_MS;
+      const kvTrafficPerTok = noGqaCopy ? KV_BYTES_PER_TOK : (14 * KV_BYTES_PER_TOK);
+      const kvBytes = B * T * kvTrafficPerTok;
+      const kvMs = kvBytes / BW_BYTES_PER_MS;
+      const launchMs = DISPATCH_MS;
+      const totalMs = wMs + kvMs + launchMs;
+      const tokPerSec = (1000.0 / totalMs) * B;
+      return { wMs, kvMib: kvBytes / (1024 ** 2), kvMs, launchMs, totalMs, tokPerSec };
+    }
+
+    function renderPrefill() {
+      const T = Number(el("pSeq").value), rawS = Number(el("pChunk").value);
+      const m = calcPrefill(T, rawS);
+      const oomRisk = m.attnVramMib > 1200;
+      const bwDom = m.bwMs > m.compMs;
+
+      el("leftTitle").textContent = `Prefill Analysis — T = ${T.toLocaleString()}, S = ${m.S.toLocaleString()}`;
+      el("totalTime").textContent = `Est. Total Prefill: ${fmtTime(m.totalMs)}`;
+      el("regimePill").textContent = oomRisk ? "VRAM OOM RISK (>1.2 GiB)" : bwDom ? "BANDWIDTH-BOUND!" : "COMPUTE-BOUND";
+      el("regimePill").style.background = oomRisk ? "var(--err)" : bwDom ? "var(--warn)" : "var(--secondary)";
+      el("regimePill").style.color = (oomRisk || bwDom) ? "var(--primary-fg)" : "var(--text)";
+
+      el("k1Label").textContent = "Weights + KV @163.5GB/s";
+      el("k1Val").textContent = `${m.wGib.toFixed(2)} GiB`;
+      el("k1Sub").textContent = `${fmtTime(m.bwMs)} (${m.chunks} passes)`;
+      el("k2Label").textContent = "Launch Overhead";
+      el("k2Val").textContent = fmtTime(m.launchMs);
+      el("k2Sub").textContent = `${m.chunks} × 14.3 ms`;
+      el("k3Label").textContent = "GPU Compute (TU116)";
+      el("k3Val").textContent = fmtTime(m.compMs);
+      el("k3Sub").textContent = "64-row GEMM tiles";
+      el("k4Label").textContent = "Peak Attn VRAM (8B/cell)";
+      el("k4Val").textContent = `${m.attnVramMib.toFixed(0)} MiB`;
+      el("k4Sub").textContent = oomRisk ? "Exceeds safe 4 GB budget" : "Fits 4 GB GPU headroom";
+
+      const sumParts = m.bwMs + m.launchMs + m.compMs;
+      const segs = [
+        { name: `BW (${fmtTime(m.bwMs)})`, val: m.bwMs, color: "var(--warn)" },
+        { name: `Launch (${fmtTime(m.launchMs)})`, val: m.launchMs, color: "var(--c3)" },
+        { name: `Compute (${fmtTime(m.compMs)})`, val: m.compMs, color: "var(--primary)" }
+      ];
+      el("latBar").innerHTML = segs.map(s => `<div style="width:${Math.max(1, s.val / sumParts * 100).toFixed(1)}%;background:${s.color};"></div>`).join("");
+      el("latLegend").innerHTML = segs.map(s => `<span>&#9632; ${s.name}</span>`).join("");
+
+      const cs = [1, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, T].filter((v, i, a) => v <= T && a.indexOf(v) === i);
+      const pts = cs.map(c => ({ c, ...calcPrefill(T, c) }));
+      const minMs = Math.min(...pts.map(p => p.totalMs)) * 0.8;
+      const maxMs = Math.max(...pts.map(p => p.totalMs)) * 1.15;
+
+      const W = 720, H = 245, padL = 66, padR = 24, padT = 18, padB = 42;
+      const plotW = W - padL - padR, plotH = H - padT - padB;
+      const toX = (i) => padL + (i / Math.max(1, pts.length - 1)) * plotW;
+      const toY = (ms) => padT + plotH - ((Math.log10(ms) - Math.log10(minMs)) / (Math.log10(maxMs) - Math.log10(minMs))) * plotH;
+      const poly = pts.map((p, i) => `${toX(i).toFixed(1)},${toY(p.totalMs).toFixed(1)}`).join(" ");
+      const curIdx = pts.findIndex(p => p.S === m.S);
+
+      el("chartTitle").textContent = `Prefill Latency (log) & Peak Attention VRAM vs. chunk_size (T = ${T.toLocaleString()})`;
+      el("chartSub").textContent = "Top label = chunk_size | Bottom label = Peak Attn VRAM";
+      const yTicks = [1000, 5000, 10000, 50000, 100000, 500000].filter(v => v >= minMs && v <= maxMs);
+
+      el("svgChart").innerHTML = `
+        ${yTicks.map(v => {
+          const y = toY(v);
+          return `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W-padR}" y2="${y.toFixed(1)}" stroke="var(--border)" stroke-dasharray="3 3"/>
+                  <text x="${padL-8}" y="${(y+4).toFixed(1)}" text-anchor="end" fill="var(--muted)" font-size="12" font-family="monospace">${fmtTime(v)}</text>`;
+        }).join("")}
+        <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT+plotH}" stroke="var(--border)" stroke-width="1.5"/>
+        <line x1="${padL}" y1="${padT+plotH}" x2="${W-padR}" y2="${padT+plotH}" stroke="var(--border)" stroke-width="1.5"/>
+        <polyline fill="none" stroke="var(--primary)" stroke-width="2.5" points="${poly}"/>
+        ${pts.map((p, i) => {
+          const x = toX(i), y = toY(p.totalMs);
+          const col = p.attnVramMib > 1200 ? "var(--err)" : p.bwMs > p.compMs ? "var(--warn)" : "var(--primary)";
+          const lbl = p.c === T && T > 2048 ? "Mono" : String(p.c);
+          return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${i===curIdx?6:4}" fill="${col}"/>
+                  <text x="${x.toFixed(1)}" y="${H-18}" text-anchor="middle" fill="${i===curIdx?'var(--text)':'var(--muted)'}" font-size="12" font-family="monospace">${lbl}</text>
+                  <text x="${x.toFixed(1)}" y="${H-3}" text-anchor="middle" fill="var(--muted)" font-size="12" font-family="monospace">${p.attnVramMib>=1024?(p.attnVramMib/1024).toFixed(1)+'G':p.attnVramMib.toFixed(0)+'M'}</text>`;
+        }).join("")}
+        <circle cx="${toX(Math.max(0,curIdx)).toFixed(1)}" cy="${toY(m.totalMs).toFixed(1)}" r="9" fill="none" stroke="var(--text)" stroke-width="2"/>
+      `;
+
+      el("crossoverNote").textContent = m.S < 64
+        ? `Left Wall: S=${m.S} repeats ${m.chunks} weight passes (${m.wGib.toFixed(2)} GiB) + ${m.chunks}× launches + 64-row tile waste.`
+        : oomRisk
+          ? `Right Wall: Attn VRAM (${m.attnVramMib.toFixed(0)} MiB) risks OOM on 3.64 GiB GPU — drop S to ${T >= 16384 ? '128–256' : '512'}.`
+          : `Healthy Regime: S=${m.S} streams ${m.wGib.toFixed(2)} GiB (${fmtTime(m.bwMs)} BW) with ${m.attnVramMib.toFixed(0)} MiB peak attention VRAM.`;
+
+      // Reference Matrix
+      const mSeqs = [512, 1024, 2048, 4096, 8192, 16384, 32768];
+      const mChunks = [64, 128, 256, 512, 1024, 999999];
+      el("matrixTitle").textContent = "Prefill Reference Matrix (Weights GiB / Peak Attn VRAM)";
+      el("matrixHead").innerHTML = `<tr><th>SeqLen</th>${mChunks.map(c => `<th>${c === 999999 ? 'Mono' : 'S=' + c}</th>`).join("")}</tr>`;
+      el("matrixBody").innerHTML = mSeqs.map(t => `
+        <tr><td>${t.toLocaleString()}</td>${mChunks.map(c => {
+          const r = calcPrefill(t, c);
+          const sel = t === T && (c === rawS || (c === 999999 && rawS >= t)) ? "sel-cell" : "";
+          const vStr = r.attnVramMib >= 1024 ? `${(r.attnVramMib/1024).toFixed(1)}G` : `${r.attnVramMib.toFixed(0)}M`;
+          return `<td class="${sel}" style="color:${r.attnVramMib>1200?'var(--err)':''}">${r.wGib.toFixed(1)}G / ${vStr}</td>`;
+        }).join("")}</tr>
+      `).join("");
+    }
+
+    function renderDecode() {
+      const T = Number(el("dSeq").value), B = Number(el("dBatch").value), noGqa = el("dRawKv").checked;
+      const m = calcDecode(T, B, noGqa);
+      const kvDom = m.kvMs >= m.wMs;
+
+      el("leftTitle").textContent = `Decode Analysis — Batch B = ${B}, Context T = ${T.toLocaleString()}`;
+      el("totalTime").textContent = `Est. TPOT: ${m.totalMs.toFixed(2)} ms/step (${m.tokPerSec.toFixed(1)} tok/s)`;
+      el("regimePill").textContent = kvDom ? "KV BW EXCEEDS WEIGHTS!" : "WEIGHT BW-BOUND";
+      el("regimePill").style.background = kvDom ? "var(--err)" : "var(--secondary)";
+      el("regimePill").style.color = kvDom ? "var(--primary-fg)" : "var(--text)";
+
+      el("k1Label").textContent = "Weights BW (942.3 MiB)";
+      el("k1Val").textContent = `${m.wMs.toFixed(2)} ms`;
+      el("k1Sub").textContent = "Paid every step";
+      el("k2Label").textContent = noGqa ? "Pure KV Read BW" : "7x GQA KV Traffic";
+      el("k2Val").textContent = `${m.kvMib.toFixed(1)} MiB`;
+      el("k2Sub").textContent = `${m.kvMs.toFixed(2)} ms @ 163.5 GB/s`;
+      el("k3Label").textContent = "Launch Overhead";
+      el("k3Val").textContent = `${m.launchMs.toFixed(1)} ms`;
+      el("k3Sub").textContent = "~300+ ops / step";
+      el("k4Label").textContent = "Throughput";
+      el("k4Val").textContent = `${m.tokPerSec.toFixed(1)} tok/s`;
+      el("k4Sub").textContent = `${m.totalMs.toFixed(2)} ms/step`;
+
+      const segs = [
+        { name: `Weights (${m.wMs.toFixed(2)} ms)`, val: m.wMs, color: "var(--primary)" },
+        { name: `KV Traffic (${m.kvMs.toFixed(2)} ms)`, val: m.kvMs, color: "var(--err)" },
+        { name: `Launch (${m.launchMs.toFixed(1)} ms)`, val: m.launchMs, color: "var(--c3)" }
+      ];
+      el("latBar").innerHTML = segs.map(s => `<div style="width:${Math.max(1, s.val / m.totalMs * 100).toFixed(1)}%;background:${s.color};"></div>`).join("");
+      el("latLegend").innerHTML = segs.map(s => `<span>&#9632; ${s.name}</span>`).join("");
+
+      const crossT = Math.round(ALL_W_BYTES / (B * (noGqa ? KV_BYTES_PER_TOK : 14 * KV_BYTES_PER_TOK)));
+      const ts = [32, 256, 1024, 4096, 8192, 16384, 32768];
+      const pts = ts.map(t => ({ t, ...calcDecode(t, B, noGqa) }));
+      const maxMs = Math.max(m.wMs * 1.5, ...pts.map(p => p.kvMs)) * 1.1;
+
+      const W = 720, H = 245, padL = 66, padR = 24, padT = 18, padB = 34;
+      const plotW = W - padL - padR, plotH = H - padT - padB;
+      const toX = (i) => padL + (i / (pts.length - 1)) * plotW;
+      const toY = (ms) => padT + plotH - (ms / maxMs) * plotH;
+      const wY = toY(m.wMs);
+      const kvPoly = pts.map((p, i) => `${toX(i).toFixed(1)},${toY(p.kvMs).toFixed(1)}`).join(" ");
+      const curIdx = pts.findIndex(p => p.t === T);
+
+      el("chartTitle").textContent = `Decode GDDR6 BW Time: Model Weights vs. KV Cache (B = ${B})`;
+      el("chartSub").textContent = `Crossover @ T ≈ ${crossT.toLocaleString()}`;
+      const ySteps = [0, maxMs * 0.25, maxMs * 0.5, maxMs * 0.75, maxMs];
+
+      el("svgChart").innerHTML = `
+        ${ySteps.map(v => {
+          const y = toY(v);
+          return `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W-padR}" y2="${y.toFixed(1)}" stroke="var(--border)" stroke-dasharray="3 3"/>
+                  <text x="${padL-8}" y="${(y+4).toFixed(1)}" text-anchor="end" fill="var(--muted)" font-size="12" font-family="monospace">${v.toFixed(1)}ms</text>`;
+        }).join("")}
+        <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT+plotH}" stroke="var(--border)" stroke-width="1.5"/>
+        <line x1="${padL}" y1="${padT+plotH}" x2="${W-padR}" y2="${padT+plotH}" stroke="var(--border)" stroke-width="1.5"/>
+        <line x1="${padL}" y1="${wY.toFixed(1)}" x2="${W-padR}" y2="${wY.toFixed(1)}" stroke="var(--primary)" stroke-width="2" stroke-dasharray="6 4"/>
+        <text x="${padL+8}" y="${(wY-7).toFixed(1)}" fill="var(--primary)" font-size="12" font-family="monospace">Model Weights BW ceiling (${m.wMs.toFixed(2)} ms)</text>
+        <polyline fill="none" stroke="var(--err)" stroke-width="2.5" points="${kvPoly}"/>
+        ${pts.map((p, i) => {
+          const x = toX(i), y = toY(p.kvMs);
+          return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${i===curIdx?6:4}" fill="var(--err)"/>
+                  <text x="${x.toFixed(1)}" y="${H-10}" text-anchor="middle" fill="${i===curIdx?'var(--text)':'var(--muted)'}" font-size="12" font-family="monospace">${p.t>=1024?(p.t/1024)+'k':p.t}</text>`;
+        }).join("")}
+        <circle cx="${toX(Math.max(0,curIdx)).toFixed(1)}" cy="${toY(m.kvMs).toFixed(1)}" r="9" fill="none" stroke="var(--text)" stroke-width="2"/>
+      `;
+
+      el("crossoverNote").textContent = noGqa
+        ? `Pure KV read (12 KiB/tok) overtakes 942.3 MiB weights at B×T = 80,410 tokens (T ≈ ${crossT.toLocaleString()} at B = ${B}).`
+        : `PyTorch 7× GQA (~168 KiB/tok traffic) overtakes 942.3 MiB weights at T ≈ ${crossT.toLocaleString()} (B = ${B})!`;
+
+      el("matrixTitle").textContent = "Decode Reference Matrix (KV Traffic MiB / KV BW Time ms)";
+      const dBs = [1, 4, 8, 16];
+      el("matrixHead").innerHTML = `<tr><th>SeqLen</th>${dBs.map(b => `<th>B=${b}</th>`).join("")}</tr>`;
+      el("matrixBody").innerHTML = ts.map(t => `
+        <tr><td>${t.toLocaleString()}</td>${dBs.map(b => {
+          const r = calcDecode(t, b, noGqa);
+          const sel = t === T && b === B ? "sel-cell" : "";
+          return `<td class="${sel}" style="color:${r.kvMs>=r.wMs?'var(--err)':''}">${r.kvMib.toFixed(0)}M / ${r.kvMs.toFixed(1)}ms</td>`;
+        }).join("")}</tr>
+      `).join("");
+    }
+
+    function render() {
+      if (mode === "prefill") {
+        el("tabPrefill").classList.add("active"); el("tabDecode").classList.remove("active");
+        el("ctrlPrefill").style.display = "flex"; el("ctrlDecode").style.display = "none";
+        renderPrefill();
+      } else {
+        el("tabDecode").classList.add("active"); el("tabPrefill").classList.remove("active");
+        el("ctrlDecode").style.display = "flex"; el("ctrlPrefill").style.display = "none";
+        renderDecode();
+      }
+    }
+
+    el("tabPrefill").addEventListener("click", () => { mode = "prefill"; render(); });
+    el("tabDecode").addEventListener("click", () => { mode = "decode"; render(); });
+    ["pSeq", "pChunk", "dSeq", "dBatch", "dRawKv"].forEach(id => el(id).addEventListener("change", render));
+    render();
+  </script>
+</body>
+</html>

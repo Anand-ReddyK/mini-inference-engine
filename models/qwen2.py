@@ -110,8 +110,8 @@ class QwenModel:
             input_ids: torch.Tensor,
             start_pos: int,
             kv_cache: ContiguousKVCache,
-            last_token_only: bool = True
-        ) -> torch.Tensor:
+            compute_logits: bool = True,
+        ) -> torch.Tensor | None:
         """Shared KV-cached forwaed loop used by both prefill() and decode_step()."""
         bsz, seq_len, = input_ids.shape
         if bsz != kv_cache.batch_size:
@@ -123,16 +123,30 @@ class QwenModel:
         for layer_idx, layer in enumerate(self.weights.layers):
             h = self._forward_block_cached(h, layer, layer_idx, cos, sin, kv_cache, start_pos)
         
-        h = rms_norm(h, self.weights.final_norm, self.config.rms_norm_eps)
-        if last_token_only:
+        if compute_logits:
+            h = rms_norm(h, self.weights.final_norm, self.config.rms_norm_eps)
             h = h[:, -1:, :]
         
-        return F.linear(h, self.weights.lm_head)
+            return F.linear(h, self.weights.lm_head)
+        
+        return None
     
-    def prefill(self, input_ids: torch.Tensor, kv_cache: ContiguousKVCache) -> torch.Tensor:
-        """Process full prompt [B, T_p] at start_pos=0 and return next_token logits [B, 1, V]."""
+    def prefill(self, input_ids: torch.Tensor, kv_cache: ContiguousKVCache, chunk_size: int = 512) -> torch.Tensor:
+        """Process full prompt [B, T_p] in chunks to cap O(T^2) attention-score VRAM at start_pos=0 and return next_token logits [B, 1, V]."""
         kv_cache.reset()
-        return self._forward_with_kv(input_ids, start_pos=0, kv_cache=kv_cache, last_token_only=True)
+        seq_len = input_ids.shape[1]
+        logits = None
+        for start in range(0, seq_len, chunk_size):
+            end = min(start + chunk_size, seq_len)
+            is_last_chunk = end == seq_len
+            logits = self._forward_with_kv(
+                input_ids[:, start:end],
+                start_pos=start,
+                kv_cache=kv_cache,
+                compute_logits=is_last_chunk,
+            )
+        assert logits is not None
+        return logits
     
     def decode_step(
             self,
@@ -144,7 +158,7 @@ class QwenModel:
         if next_token_ids.ndim != 2 or next_token_ids.shape[1] != 1:
             raise ValueError(f"decode_step expects [B, 1] token IDs, got {tuple(next_token_ids.shape)}")
         
-        return self._forward_with_kv(next_token_ids, start_pos=start_pos, kv_cache=kv_cache, last_token_only=True)    
+        return self._forward_with_kv(next_token_ids, start_pos=start_pos, kv_cache=kv_cache, compute_logits=True)    
     
 
 def _inspect_prompt(

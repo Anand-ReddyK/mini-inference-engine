@@ -84,6 +84,7 @@ def grouped_query_attention(
         num_heads: int,
         num_kv_heads: int,
         head_dim: int,
+        chunk_size: int = 512,
     ) -> torch.Tensor:
     """Full-sequence casual Grouped_Query Attention (no KV cache)."""
     bsz, seq_len, hidden_size = x.shape
@@ -107,18 +108,25 @@ def grouped_query_attention(
         v = v.repeat_interleave(gqa_group_size, dim=1)
     
     # 4. Scaled casual attention: [B, H_q, T, d] @ [B, H_q, d, T] -> [B, H_q, T, T]
+    # Chunked along query rows to bound VRAM
     scale = 1.0 / math.sqrt(head_dim)
-    scores = torch.matmul(q, k.transpose(-2, -1)) * scale
+    attn_out = torch.empty_like(q)
+    for q_start in range(0, seq_len, chunk_size):
+        q_end = min(q_start + chunk_size, seq_len)
+        q_chunk = q[:, :, q_start:q_end, :]
+        k_slice = k[:, :, :q_end, :]
+        v_slice = v[:, :, :q_end, :]
+        scores = torch.matmul(q_chunk, k_slice.transpose(-2, -1)) * scale
 
-    # Upper triangle (j > i) masked to -inf; diagonal stays valid so softmax never gets all -inf.
-    casual_mask = torch.triu(
-        torch.ones((seq_len, seq_len), device=x.device, dtype=torch.bool),
-        diagonal=1,
-    )
-    scores = scores.masked_fill(casual_mask, float('-inf'))
+        # Upper triangle (j > i) masked to -inf; diagonal stays valid so softmax never gets all -inf.
+        casual_mask = torch.triu(
+            torch.ones((q_end - q_start, q_end), device=x.device, dtype=torch.bool),
+            diagonal=1,
+        )
+        scores = scores.masked_fill_(casual_mask, float('-inf'))
 
-    probs = F.softmax(scores, dim=-1, dtype=torch.float32).to(q.dtype)
-    attn_out = torch.matmul(probs, v) # [B, H_q, T, d]
+        probs = F.softmax(scores, dim=-1, dtype=torch.float32).to(q.dtype)
+        attn_out[:, :, q_start:q_end, :] = torch.matmul(probs, v_slice)
 
     # 5. Merge heads and project back to hidden_size (Qwen2.5 o_proj has no bias)
     attn_out = attn_out.transpose(1, 2).contiguous().view(bsz, seq_len, hidden_size)
@@ -172,7 +180,7 @@ def cached_grouped_query_attention(
             torch.ones((seq_len, total_len), device=x.device, dtype=torch.bool),
             diagonal=start_pos + 1
         )
-        scores = scores.masked_fill(causal_mask, float('-inf'))
+        scores = scores.masked_fill_(causal_mask, float('-inf'))
     
     probs = F.softmax(scores, dim=-1, dtype=torch.float32).to(q.dtype)
     attn_out = torch.matmul(probs, v_all) # [B, H_q, S, d]
