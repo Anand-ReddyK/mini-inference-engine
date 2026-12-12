@@ -55,6 +55,14 @@ A progressive, from-scratch AI inference engine built to master low-level LLM se
 - **What you learn:** Virtual-to-physical paging (like OS virtual memory for LLM KV caches), internal vs. external fragmentation, and why `GQA` + `block_size=16` determines pool capacity.
 - **Runnable outcome:** Multiple sequences sharing a single physical block pool with fragmentation reduced to `< 1 block` per sequence.
 
+### Milestone 4.5 — Skinny-M FP16 CUDA Kernel for Small-Batch Decode
+- **Goal:** Eliminate the `cuBLAS` `64`-row `FP16 SIMT` fallback cliff on `TU116` (`0` Tensor Cores) so small-batch decode (`B = 2..16`) stays bandwidth-bound instead of jumping from `~25 ms` to `~140 ms/step`.
+- **What we build:**
+  - Custom `nvcc` CUDA C++ skinny-M `FP16` matmul kernel (`2 <= M <= 16`) using vectorized `half2` weight loads, `M` register accumulators per thread, and warp-shuffle reductions, compiled for `sm_75` via `torch.utils.cpp_extension`.
+  - Clean dispatch hook in `Linear` projections (`q/k/v/o_proj`, `gate/up/down_proj`, `lm_head`) routing `2 <= M <= 16` to the skinny-M kernel while keeping `cuBLAS` for `M = 1` (`GEMV`) and `M >= 17` / prefill.
+- **What you learn:** Why `cuBLAS` small-`M` heuristics hurt non-Tensor-Core decode, how inference engines (`llama.cpp` `mmvq`, `Marlin`, `ExLlama`) write skinny-M kernels that read each weight once across `M` batch rows, and how to validate custom CUDA kernel numerical parity.
+- **Runnable outcome:** Parity check passing against `F.linear` and `--profile-batch` showing smooth `B = 2..16` step latency instead of the `~140 ms` `cuBLAS` cliff.
+
 ### Milestone 5 — VRAM Exhaustion, Preemption & CPU/RAM Offloading
 - **Goal:** Handle more concurrent sequences than VRAM can hold by evicting KV blocks to pinned host RAM and restoring them on demand.
 - **What we build:**
