@@ -117,3 +117,16 @@ A progressive, from-scratch AI inference engine built to master low-level LLM se
 - **What we build:**
   - Automated benchmark suite reporting TTFT (p50/p95), TPOT, throughput (`tok/s`, `req/s`) across concurrency levels, KV fragmentation %, prefix cache speedup, PCIe swap GB/s, and CUDA vs. PyTorch kernel speedups.
   - Clean `README.md` with architecture diagram and verified results from your GTX 1650 SUPER.
+
+---
+
+## Further Optimizations (Beyond Milestone 12)
+
+Optional stretch extensions once the core 12-milestone engine is complete, targeting even higher single-batch `tok/s`, long-context throughput, and tail latency:
+
+- **Operator & Weight Fusion (`qkv_proj`, `gate_up_proj`, fused elementwise kernels):**
+  - Pack `Q+K+V` projections into one fused linear (`qkv_proj`) and `gate+up` into one linear (`gate_up_proj`), and fuse `RMSNorm`, `RoPE`, and `SwiGLU` kernels to cut intermediate GDDR6 writes, redundant input-activation reads, and kernel-launch overhead.
+- **Speculative Decoding (Draft Model / N-gram / EAGLE Head):**
+  - Use a small draft model (or lightweight n-gram / EAGLE predictor) to propose $K$ candidate tokens and verify all $K$ in a single target-model forward pass—turning one memory-bandwidth-bound `B = 1` weight read into multiple accepted tokens per step.
+- **FlashDecoding (Split-K) & Length-Aware Scheduling:**
+  - Split long-context KV scans across multiple parallel thread blocks with `log-sum-exp` merging to prevent SM underutilization, and group/isolate extreme long-context requests to protect short-request `TPOT`.

@@ -132,3 +132,18 @@ Use this checklist when tuning `chunk_size`, `max_seq_len`, and engine features 
    - **KV buffer internal fragmentation (`91.75%` unused at `2048`):** Fixed in **Milestone 4** (16-token Paged KV Cache).
    - **Decode `~14.3 ms/tok` Python launch gap (`29.7%` BW util):** Fixed in **Milestone 8** (CUDA Graphs).
    - **Decode `7×` GQA `repeat_interleave` (`14 MiB` at `4k`, `5.25 GiB` traffic at `32k`) + `TTFT` `cuBLAS` `FP16` slowdown:** Fixed in **Milestone 10** (Custom CUDA PagedAttention kernel) / SRAM-tiled FlashAttention.
+
+---
+
+## 7. Skewed Batch Lengths (`500` vs. `200K`): Straggler Barrier, Split-K & Length Grouping
+
+*(Out-of-roadmap production concepts—kept here since our 12-milestone plan builds standard per-`(seq, KV_head)` attention without Split-K or multi-pool length bucketing.)*
+
+Even when an attention kernel skips padded blocks completely via `context_lens[i]` (`0 B` dummy reads), batching a very short sequence (`500` tokens = `32` blocks) with an extreme long-context sequence (`200K` tokens = `12,500` blocks) still hits two execution bottlenecks:
+
+1. **Batch Barrier (Straggler TPOT):** Every sequence in a decode step shares one finish line before sampling the next token. Seq A finishes its `32` blocks almost immediately, then sits blocked waiting for Seq B's `12,500`-block scan.
+2. **SM Underutilization:** When attention assigns **1 worker (thread block) per `(seq, KV_head)`**, Seq A's workers go idle early while most GPU SMs sit unused as Seq B's lone workers loop sequentially across `12,500` blocks.
+
+### Production Mitigations
+- **FlashDecoding (Split-K):** Splits a long sequence's `12,500` KV blocks across `K` parallel GPU workers (e.g., `8`–`32` splits running concurrently across SMs), then merges the partial attention outputs using online `log-sum-exp` reduction.
+- **Length-Aware Batching / Grouping:** Batching similar-length requests together (or isolating extreme `200K` requests into separate steps/pools) prevents long-context stragglers from inflating short-request `TPOT`, trading off batch size when short traffic is sparse.

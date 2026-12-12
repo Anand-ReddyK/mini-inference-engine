@@ -1,0 +1,662 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Visual Walkthrough: Why M=2..32 Hits a 137 ms Wall on GTX 1650 SUPER</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f8fafc;
+      --card: #ffffff;
+      --border: #cbd5e1;
+      --text: #0f172a;
+      --muted: #475569;
+      --primary: #2563eb;
+      --primary-fg: #ffffff;
+      --secondary: #e2e8f0;
+      --success: #16a34a;
+      --warn: #d97706;
+      --err: #dc2626;
+      --c1: #0284c7;
+      --c2: #7c3aed;
+      --c3: #0d9488;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0b1120;
+        --card: #111827;
+        --border: #334155;
+        --text: #f1f5f9;
+        --muted: #94a3b8;
+        --primary: #3b82f6;
+        --primary-fg: #ffffff;
+        --secondary: #1e293b;
+        --success: #22c55e;
+        --warn: #f59e0b;
+        --err: #ef4444;
+        --c1: #38bdf8;
+        --c2: #a78bfa;
+        --c3: #2dd4bf;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px 16px 48px;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.55;
+      font-size: 14px;
+    }
+    .wrap { max-width: 940px; margin: 0 auto; display: flex; flex-direction: column; gap: 18px; }
+    .header {
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 12px;
+      border-bottom: 1px solid var(--border); padding-bottom: 14px;
+    }
+    h1 { margin: 0; font-size: 20px; }
+    h2 { margin: 0; font-size: 16px; }
+    .sub { font-size: 13px; color: var(--muted); margin-top: 2px; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .card {
+      background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+      padding: 18px; display: flex; flex-direction: column; gap: 14px;
+    }
+    .pill {
+      padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
+      background: var(--secondary); color: var(--text); display: inline-flex; align-items: center; gap: 6px;
+    }
+    .pill.good { background: color-mix(in srgb, var(--success) 18%, transparent); color: var(--success); border: 1px solid color-mix(in srgb, var(--success) 40%, transparent); }
+    .pill.warn { background: color-mix(in srgb, var(--warn) 18%, transparent); color: var(--warn); border: 1px solid color-mix(in srgb, var(--warn) 40%, transparent); }
+    .pill.bad { background: color-mix(in srgb, var(--err) 18%, transparent); color: var(--err); border: 1px solid color-mix(in srgb, var(--err) 40%, transparent); }
+
+    /* State map pipeline */
+    .pipeline {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+    }
+    .step-tab {
+      border: 1px solid var(--border); background: var(--bg); color: var(--text);
+      padding: 8px 12px; border-radius: 8px; cursor: pointer; font-size: 13px; font-weight: 600;
+      transition: all 0.18s ease;
+    }
+    .step-tab:hover { border-color: var(--primary); }
+    .step-tab.active {
+      background: var(--primary); color: var(--primary-fg); border-color: var(--primary);
+    }
+    .arrow { color: var(--muted); font-weight: 700; }
+
+    /* Batch size selector */
+    .controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+    .btn-group { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    .m-btn, .action-btn {
+      border: 1px solid var(--border); background: var(--bg); color: var(--text);
+      padding: 6px 11px; border-radius: 7px; cursor: pointer; font-size: 13px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      transition: all 0.15s ease;
+    }
+    .m-btn:hover, .action-btn:hover { border-color: var(--primary); }
+    .m-btn.active {
+      background: var(--primary); color: var(--primary-fg); border-color: var(--primary); font-weight: 700;
+    }
+    .action-btn { font-family: inherit; font-weight: 600; }
+
+    /* Analogy & callout */
+    .callout {
+      padding: 12px 14px; border-radius: 8px; background: var(--secondary);
+      border-left: 4px solid var(--primary); font-size: 13px;
+    }
+    .callout strong { color: var(--text); }
+
+    /* Matrix shape visualizer */
+    .matrix-eq {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 12px;
+      padding: 14px; border-radius: 10px; background: var(--bg); border: 1px solid var(--border);
+    }
+    .mat-box {
+      display: flex; flex-direction: column; align-items: center; gap: 6px;
+      padding: 10px 14px; border-radius: 8px; border: 1px solid var(--border); background: var(--card);
+    }
+    .mat-title { font-size: 12px; color: var(--muted); font-weight: 600; }
+    .mat-dims { font-size: 14px; font-weight: 700; }
+
+    /* 64-row bus / tile grid */
+    .tile-grid {
+      display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 6px;
+      padding: 12px; border-radius: 10px; background: var(--bg); border: 1px solid var(--border);
+    }
+    .tile-cell {
+      height: 30px; border-radius: 6px; display: flex; align-items: center; justify-content: center;
+      font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      border: 1px dashed var(--border); color: var(--muted); background: transparent;
+      transition: all 0.22s ease;
+    }
+    .tile-cell.active-row {
+      background: var(--primary); color: var(--primary-fg); border: 1px solid var(--primary);
+      font-weight: 700; transform: scale(1.02);
+    }
+    .tile-cell.gemv-row {
+      background: var(--success); color: var(--primary-fg); border: 1px solid var(--success);
+      font-weight: 700; transform: scale(1.06);
+    }
+    .tile-cell.skipped { opacity: 0.22; }
+
+    /* Metrics row */
+    .metrics-3 {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px;
+    }
+    .metric {
+      padding: 10px 12px; border-radius: 8px; background: var(--bg); border: 1px solid var(--border);
+    }
+    .metric .label { font-size: 12px; color: var(--muted); }
+    .metric .val { font-size: 16px; font-weight: 700; margin-top: 2px; }
+
+    /* Step 2: Hardware path lanes */
+    .lane-list { display: flex; flex-direction: column; gap: 10px; }
+    .lane {
+      padding: 12px 14px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg);
+      display: flex; flex-direction: column; gap: 6px; opacity: 0.45; transition: all 0.2s ease;
+    }
+    .lane.lit { opacity: 1; border-width: 2px; background: var(--card); }
+    .lane.lit-good { border-color: var(--success); }
+    .lane.lit-warn { border-color: var(--warn); }
+    .lane.lit-ref { border-color: var(--c1); opacity: 0.85; }
+    .lane-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
+
+    /* Step 2: embed_tokens vs lm_head visual */
+    .compare-stack { display: flex; flex-direction: column; gap: 12px; }
+    .op-card {
+      padding: 12px 14px; border-radius: 10px; border: 1px solid var(--border); background: var(--bg);
+      display: flex; flex-direction: column; gap: 8px;
+    }
+    .vocab-strip {
+      display: grid; grid-template-columns: repeat(16, minmax(0, 1fr)); gap: 3px;
+    }
+    .v-cell { height: 14px; border-radius: 3px; background: var(--secondary); transition: background 0.2s ease; }
+    .v-cell.hit { background: var(--success); }
+    .v-cell.all-scan { background: var(--warn); }
+
+    /* Step 3: Chart bars */
+    .chart-row {
+      display: grid; grid-template-columns: 56px 1fr 125px; align-items: center; gap: 10px;
+      padding: 6px 8px; border-radius: 8px; cursor: pointer; transition: background 0.15s ease;
+    }
+    .chart-row:hover { background: var(--secondary); }
+    .chart-row.selected { background: var(--secondary); font-weight: 700; }
+    .bar-track {
+      height: 18px; width: 100%; border-radius: 999px; background: var(--bg);
+      border: 1px solid var(--border); overflow: hidden;
+    }
+    .bar-fill { height: 100%; border-radius: 999px; transition: width 0.3s ease; }
+
+    .hidden { display: none !important; }
+    .footer-nav { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <!-- Header -->
+    <div class="header">
+      <div>
+        <h1>Why `M = 2..32` Hits a 137 ms Wall on GTX 1650 SUPER (`TU116`)</h1>
+        <div class="sub">Interactive Visual Walkthrough &middot; Verified Measurements from <span class="mono">Qwen2.5-0.5B-Instruct (FP16)</span></div>
+      </div>
+      <span id="globalRegime" class="pill mono"></span>
+    </div>
+
+    <!-- Persistent State Map Navigation -->
+    <div class="card">
+      <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;">
+        <span class="sub" style="font-weight:600;color:var(--text);">State Map (Click any step or walk 1 &rarr; 3):</span>
+        <div class="btn-group">
+          <button id="playBtn" class="action-btn">&#9654; Auto-Sweep M (1 &rarr; 64)</button>
+        </div>
+      </div>
+      <div class="pipeline" role="tablist">
+        <button class="step-tab active" data-step="1">1. Batch Rows (M) &rarr; 64-Row Tile</button>
+        <span class="arrow">&rarr;</span>
+        <button class="step-tab" data-step="2">2. Inside the GPU &amp; lm_head Myth</button>
+        <span class="arrow">&rarr;</span>
+        <button class="step-tab" data-step="3">3. Latency Cliff vs. Throughput Payoff</button>
+      </div>
+
+      <!-- Shared M selector -->
+      <div class="controls" style="padding-top:8px;border-top:1px solid var(--border);">
+        <div class="btn-group">
+          <span class="sub" style="margin-right:4px;font-weight:600;color:var(--text);">Pick Active Sequences (<span class="mono">M</span>):</span>
+          <button class="m-btn" data-m="1">M = 1</button>
+          <button class="m-btn" data-m="2">M = 2</button>
+          <button class="m-btn" data-m="4">M = 4</button>
+          <button class="m-btn" data-m="8">M = 8</button>
+          <button class="m-btn" data-m="16">M = 16</button>
+          <button class="m-btn" data-m="32">M = 32</button>
+          <button class="m-btn" data-m="64">M = 64</button>
+        </div>
+        <span id="mSummary" class="mono" style="font-size:12px;color:var(--muted);"></span>
+      </div>
+    </div>
+
+    <!-- STEP 1 PANEL -->
+    <section id="step1Panel" class="card">
+      <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;">
+        <h2>Step 1: Batch Tokens (<span class="mono">M</span> rows) &rarr; <span class="mono">cuBLAS</span> 64-Row Tile Grid</h2>
+        <span id="step1Badge" class="pill mono"></span>
+      </div>
+
+      <div class="callout" id="step1Analogy"></div>
+
+      <!-- Matrix equation visual -->
+      <div class="matrix-eq">
+        <div class="mat-box">
+          <div class="mat-title">Activations (1 row per token)</div>
+          <div id="eqA" class="mat-dims mono" style="color:var(--primary);">[2, 896]</div>
+          <div id="eqANote" class="sub">2 active tokens</div>
+        </div>
+        <div class="mono" style="font-size:18px;font-weight:700;">@</div>
+        <div class="mat-box">
+          <div class="mat-title">Weight Matrix (<span class="mono">lm_head</span>)</div>
+          <div class="mat-dims mono">[896, 151,936]</div>
+          <div class="sub">259.7 MiB in GDDR6</div>
+        </div>
+        <div class="mono" style="font-size:18px;font-weight:700;">=</div>
+        <div class="mat-box">
+          <div class="mat-title">Output Vocab Scores</div>
+          <div id="eqC" class="mat-dims mono">[2, 151,936]</div>
+          <div class="sub">151,936 logits / token</div>
+        </div>
+      </div>
+
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <strong id="gridHeadline" style="font-size:13px;"></strong>
+        <span id="gridOccupancy" class="mono" style="font-size:12px;color:var(--muted);"></span>
+      </div>
+
+      <!-- 64-row visual bus -->
+      <div id="tileGrid" class="tile-grid"></div>
+
+      <div class="metrics-3">
+        <div class="metric">
+          <div class="label">Physical Rows GPU Processes</div>
+          <div id="m1TileRows" class="val mono"></div>
+        </div>
+        <div class="metric">
+          <div class="label">Empty / Masked Seat Waste</div>
+          <div id="m1Waste" class="val mono"></div>
+        </div>
+        <div class="metric">
+          <div class="label">Measured <span class="mono">lm_head</span> Latency</div>
+          <div id="m1LmLatency" class="val mono"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- STEP 2 PANEL -->
+    <section id="step2Panel" class="card hidden">
+      <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;">
+        <h2>Step 2: Inside Your GPU &mdash; Why <span class="mono">M = 1</span> Flies, <span class="mono">M &ge; 2</span> Crawls, and <span class="mono">lm_head</span> Isn't a Lookup Table</h2>
+        <span id="step2Badge" class="pill mono"></span>
+      </div>
+
+      <div class="callout">
+        <strong>Two distinct mysteries solved:</strong> (A) Why does that 64-row tile take <strong>35 ms</strong> instead of 2 ms on GTX 1650 SUPER? Because <strong>TU116 has no Tensor Cores</strong>. (B) Why does <strong><span class="mono">lm_head</span></strong> take a quarter of the entire model's time? Because even though it shares weights with <span class="mono">embed_tokens</span>, it runs in <em>reverse</em>.
+      </div>
+
+      <!-- Part A: 3 Hardware Execution Lanes -->
+      <strong style="font-size:14px;">Part A: Which hardware path does <span class="mono">cuBLAS</span> dispatch for <span id="laneMLabel" class="mono">M = 2</span>?</strong>
+      <div class="lane-list">
+        <div id="laneGemv" class="lane">
+          <div class="lane-head">
+            <strong>Path 1: Hand-Tuned <span class="mono">FP16 GEMV</span> (Vector &times; Matrix)</strong>
+            <span class="pill good mono">Used ONLY when M = 1</span>
+          </div>
+          <div class="sub">No 64-row tile needed. Streams weights straight from GDDR6 at <strong>~160 GB/s</strong>. <span class="mono">lm_head = 1.62 ms</span>, full 24-layer step = <strong>23.31 ms</strong>.</div>
+        </div>
+
+        <div id="laneTensor" class="lane">
+          <div class="lane-head">
+            <strong>Path 2: <span class="mono">sm_75</span> Tensor Core <span class="mono">FP16 GEMM</span> (<span class="mono">HMMA</span> instructions)</strong>
+            <span class="pill mono">RTX 2060+ only &mdash; MISSING on GTX 1650 SUPER</span>
+          </div>
+          <div class="sub">Multiplies 64-row tiles in dedicated hardware matrix units (~30–65+ TFLOP/s). Your GTX 1650 SUPER (<span class="mono">TU116</span>) has <strong>0 Tensor Cores</strong>, so this fast lane does not exist on your chip.</div>
+        </div>
+
+        <div id="laneFallback" class="lane">
+          <div class="lane-head">
+            <strong>Path 3: Untuned <span class="mono">FP16 SIMT</span> Software Fallback (64-row tile on normal CUDA cores)</strong>
+            <span class="pill warn mono">Used on TU116 whenever M &ge; 2</span>
+          </div>
+          <div class="sub">Because <span class="mono">M &ge; 2</span> requests a matrix multiply and finds 0 Tensor Cores, <span class="mono">cuBLAS</span> drops to a generic software loop (~<strong>0.34–0.45 TFLOP/s</strong>, ~8&times; slower than FP32!). Every size <span class="mono">M = 2..64</span> pays the same <strong>~137 ms/step</strong>!</div>
+        </div>
+      </div>
+
+      <!-- Part B: embed_tokens vs lm_head visual -->
+      <strong style="font-size:14px;margin-top:4px;">Part B: Why <span class="mono">lm_head</span> is NOT a Lookup Table (Even With <span class="mono">tie_word_embeddings=True</span>)</strong>
+      <div class="compare-stack">
+        <div class="op-card">
+          <div style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px;">
+            <strong>1. Start of Model: <span class="mono">embed_tokens</span> (True Lookup Table)</strong>
+            <span class="pill good mono">Reads 1 row (1.75 KiB) &rarr; ~0 ms</span>
+          </div>
+          <div class="sub">You already know the input token ID (e.g. token <span class="mono">#42</span>). You jump directly to row 42 out of 151,936 and ignore the other 151,935 rows:</div>
+          <div id="embedStrip" class="vocab-strip"></div>
+        </div>
+
+        <div class="op-card">
+          <div style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px;">
+            <strong>2. End of Model: <span class="mono">lm_head</span> (Full Matrix Multiply Across ALL 151,936 Words)</strong>
+            <span id="lmHeadScanPill" class="pill warn mono"></span>
+          </div>
+          <div class="sub">You only have a hidden vector (<span class="mono">[M, 896]</span>) and don't know the next word yet—so you must dot-product against <strong>every single word in the 151,936-word dictionary</strong> (<span class="mono">259.7 MiB</span> = 27.5% of the entire model!).</div>
+          <div id="lmHeadStrip" class="vocab-strip"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- STEP 3 PANEL -->
+    <section id="step3Panel" class="card hidden">
+      <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;">
+        <h2>Step 3: The Latency Cliff vs. Why Bigger Batches (<span class="mono">B &ge; 8</span>) Win</h2>
+        <span id="step3Badge" class="pill mono"></span>
+      </div>
+
+      <div class="callout" id="step3Callout"></div>
+
+      <!-- Bar chart 1: Step Latency -->
+      <div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+          <strong style="font-size:13px;">A. Time per Batch Step (<span class="mono">ms/step</span> &mdash; click any row)</strong>
+          <span class="sub">Notice <span class="mono">B = 2..32</span> all sit flat around ~137 ms!</span>
+        </div>
+        <div id="latencyBars"></div>
+      </div>
+
+      <!-- Bar chart 2: Aggregate Throughput -->
+      <div style="padding-top:10px;border-top:1px solid var(--border);">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+          <strong style="font-size:13px;">B. Total System Throughput (<span class="mono">tokens / sec = B &times; 1000 / ms</span>)</strong>
+          <span class="sub">More passengers on the same 64-seat bus &rarr; huge speedup!</span>
+        </div>
+        <div id="tpsBars"></div>
+      </div>
+
+      <div class="metrics-3">
+        <div class="metric">
+          <div class="label">Full-Model Step Time</div>
+          <div id="s3StepMs" class="val mono"></div>
+        </div>
+        <div class="metric">
+          <div class="label">Tokens Generated Per Step</div>
+          <div id="s3TokStep" class="val mono"></div>
+        </div>
+        <div class="metric">
+          <div class="label">Aggregate Throughput</div>
+          <div id="s3Tps" class="val mono"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Bottom Stepper -->
+    <div class="footer-nav">
+      <button id="prevBtn" class="action-btn">&larr; Previous Step</button>
+      <span id="stepIndicator" class="mono sub">Step 1 of 3</span>
+      <button id="nextBtn" class="action-btn">Next Step &rarr;</button>
+    </div>
+  </div>
+
+  <script>
+    // Exact verified measurements from GTX 1650 SUPER (TU116)
+    const MEASURED = {
+      1:  { lmMs: 1.62,  stepMs: 23.31,  tps: 42.91,  measuredStep: true },
+      2:  { lmMs: 35.26, stepMs: 136.81, tps: 14.62,  measuredStep: true },
+      4:  { lmMs: 33.59, stepMs: 137.63, tps: 29.06,  measuredStep: true },
+      8:  { lmMs: 34.05, stepMs: 136.64, tps: 58.55,  measuredStep: true },
+      16: { lmMs: 34.72, stepMs: 137.77, tps: 116.13, measuredStep: true },
+      32: { lmMs: 35.07, stepMs: 139.40, tps: 229.55, measuredStep: true },
+      64: { lmMs: 34.28, stepMs: null,   tps: null,   measuredStep: false }
+    };
+
+    let currentStep = 1;
+    let currentM = 2;
+    let sweepTimer = null;
+
+    const tileGrid = document.getElementById("tileGrid");
+    const cells = [];
+    for (let i = 0; i < 64; i++) {
+      const div = document.createElement("div");
+      div.className = "tile-cell";
+      div.textContent = i;
+      tileGrid.appendChild(div);
+      cells.push(div);
+    }
+
+    // Build 32-cell vocab strips for Step 2 Part B
+    const embedStrip = document.getElementById("embedStrip");
+    const lmHeadStrip = document.getElementById("lmHeadStrip");
+    for (let i = 0; i < 32; i++) {
+      const e = document.createElement("div");
+      e.className = i === 7 ? "v-cell hit" : "v-cell";
+      embedStrip.appendChild(e);
+
+      const l = document.createElement("div");
+      l.className = "v-cell all-scan";
+      lmHeadStrip.appendChild(l);
+    }
+
+    function setStep(step) {
+      currentStep = step;
+      document.querySelectorAll(".step-tab").forEach(tab => {
+        tab.classList.toggle("active", Number(tab.dataset.step) === step);
+      });
+      document.getElementById("step1Panel").classList.toggle("hidden", step !== 1);
+      document.getElementById("step2Panel").classList.toggle("hidden", step !== 2);
+      document.getElementById("step3Panel").classList.toggle("hidden", step !== 3);
+      document.getElementById("prevBtn").disabled = step === 1;
+      document.getElementById("nextBtn").disabled = step === 3;
+      document.getElementById("stepIndicator").textContent = `Step ${step} of 3`;
+    }
+
+    function renderAll() {
+      const m = currentM;
+      const d = MEASURED[m];
+      const isGemv = m === 1;
+
+      // Update buttons
+      document.querySelectorAll(".m-btn").forEach(btn => {
+        btn.classList.toggle("active", Number(btn.dataset.m) === m);
+      });
+
+      // Global header badge
+      const gReg = document.getElementById("globalRegime");
+      if (isGemv) {
+        gReg.textContent = "M = 1: Fast GEMV (160 GB/s)";
+        gReg.className = "pill good mono";
+      } else if (m < 8) {
+        gReg.textContent = `M = ${m}: 64-Row SIMT Trap (${d.tps} tok/s)`;
+        gReg.className = "pill bad mono";
+      } else {
+        gReg.textContent = `M = ${m}: Amortized 64-Row Tile (${d.tps ? d.tps + " tok/s" : "lm_head 34.28 ms"})`;
+        gReg.className = "pill warn mono";
+      }
+
+      document.getElementById("mSummary").textContent =
+        isGemv
+          ? "1 token/step • GEMV lane • 23.31 ms/step"
+          : `${m} tokens/step • 1× 64-row tile • ${d.stepMs ? d.stepMs + " ms/step" : "lm_head " + d.lmMs + " ms"}`;
+
+      // --- STEP 1 RENDER ---
+      document.getElementById("eqA").textContent = `[${m}, 896]`;
+      document.getElementById("eqANote").textContent = `${m} active token${m > 1 ? "s" : ""}`;
+      document.getElementById("eqC").textContent = `[${m}, 151,936]`;
+
+      const step1Badge = document.getElementById("step1Badge");
+      if (isGemv) {
+        step1Badge.textContent = "Skips 64-Row Tiling (GEMV)";
+        step1Badge.className = "pill good mono";
+        document.getElementById("step1Analogy").innerHTML =
+          "<strong>Express Scooter (M = 1):</strong> With just 1 token, the GPU doesn't call the 64-seat bus at all. It uses a specialized 1-row vector lane—<strong>0 wasted seats</strong>, finishing <span class='mono'>lm_head</span> in <strong>1.62 ms</strong>.";
+        document.getElementById("gridHeadline").textContent = "1-Row Express Lane (rows 1..63 are NOT scheduled)";
+        document.getElementById("gridOccupancy").textContent = "1 / 1 row (100% useful)";
+        document.getElementById("m1TileRows").textContent = "1 row (GEMV)";
+        document.getElementById("m1Waste").textContent = "0 rows (0%)";
+        document.getElementById("m1Waste").style.color = "var(--success)";
+        document.getElementById("m1LmLatency").textContent = "1.62 ms";
+        document.getElementById("m1LmLatency").style.color = "var(--success)";
+      } else {
+        const idle = 64 - m;
+        const pct = ((m / 64) * 100).toFixed(1);
+        step1Badge.textContent = `1 Tile = 64 Rows (${pct}% full)`;
+        step1Badge.className = idle > 48 ? "pill bad mono" : "pill warn mono";
+        document.getElementById("step1Analogy").innerHTML =
+          `<strong>The 64-Seat Bus Analogy (M = ${m}):</strong> As soon as <span class="mono">M &ge; 2</span>, <span class="mono">cuBLAS</span> drives a fixed <strong>64-seat bus</strong>. Putting <strong>${m}</strong> token${m > 1 ? "s" : ""} on board still forces the GPU to drive all 64 seats (masking <strong>${idle} empty seats</strong>)—which is why <span class="mono">M = 2</span> and <span class="mono">M = 64</span> take the exact same ~34–35 ms on <span class="mono">lm_head</span>!`;
+        document.getElementById("gridHeadline").textContent = "One 64-Row Physical Tile (all 64 slots launched together)";
+        document.getElementById("gridOccupancy").textContent = `${m} / 64 active (${pct}%)`;
+        document.getElementById("m1TileRows").textContent = "64 rows (1 tile)";
+        document.getElementById("m1Waste").textContent = `${idle} / 64 (${(100 - Number(pct)).toFixed(1)}%)`;
+        document.getElementById("m1Waste").style.color = idle > 0 ? "var(--warn)" : "var(--success)";
+        document.getElementById("m1LmLatency").textContent = `${d.lmMs.toFixed(2)} ms`;
+        document.getElementById("m1LmLatency").style.color = "var(--warn)";
+      }
+
+      cells.forEach((cell, r) => {
+        cell.className = "tile-cell";
+        if (isGemv) {
+          cell.classList.add(r === 0 ? "gemv-row" : "skipped");
+        } else if (r < m) {
+          cell.classList.add("active-row");
+        }
+      });
+
+      // --- STEP 2 RENDER ---
+      document.getElementById("laneMLabel").textContent = `M = ${m}`;
+      document.getElementById("laneGemv").className = isGemv ? "lane lit lit-good" : "lane";
+      document.getElementById("laneTensor").className = !isGemv ? "lane lit lit-ref" : "lane";
+      document.getElementById("laneFallback").className = !isGemv ? "lane lit lit-warn" : "lane";
+
+      const step2Badge = document.getElementById("step2Badge");
+      step2Badge.textContent = isGemv ? "Active: Path 1 (Fast GEMV)" : "Active: Path 3 (SIMT Fallback)";
+      step2Badge.className = isGemv ? "pill good mono" : "pill warn mono";
+
+      const lmPill = document.getElementById("lmHeadScanPill");
+      lmPill.textContent = `Scans all 259.7 MiB -> ${d.lmMs.toFixed(2)} ms at M=${m}`;
+      lmPill.className = isGemv ? "pill good mono" : "pill warn mono";
+
+      // --- STEP 3 RENDER ---
+      const step3Badge = document.getElementById("step3Badge");
+      const step3Callout = document.getElementById("step3Callout");
+      if (isGemv) {
+        step3Badge.textContent = "Baseline: 42.91 tok/s";
+        step3Badge.className = "pill good mono";
+        step3Callout.innerHTML =
+          "<strong>M = 1 (Single Sequence):</strong> Fast GEMV runs in <strong>23.31 ms</strong> for 1 token = <strong>42.91 tok/s</strong>. Why did your 2-prompt run drop to <strong>14.69 tok/s</strong>? Click <strong>M = 2</strong> to watch the step time jump 5.9&times; while only producing 2 tokens!";
+      } else if (m === 2 || m === 4) {
+        step3Badge.textContent = `Cliff Trap: ${d.tps} tok/s (< B=1!)`;
+        step3Badge.className = "pill bad mono";
+        step3Callout.innerHTML =
+          `<strong>The M = ${m} Trap:</strong> Step time jumps from 23.31 ms to <strong>${d.stepMs} ms</strong> (the 64-row SIMT fallback!). Because you only harvest <strong>${m} tokens</strong> from that 137 ms pass, total throughput drops to <strong>${d.tps} tok/s</strong>—slower than serving 1 request at a time!`;
+      } else if (m === 8 || m === 16 || m === 32) {
+        step3Badge.textContent = `Batch Payoff: ${d.tps} tok/s!`;
+        step3Badge.className = "pill good mono";
+        step3Callout.innerHTML =
+          `<strong>Amortizing the 64-Row Tile (M = ${m}):</strong> Step latency barely moved (<strong>${d.stepMs} ms</strong> vs 136.81 ms at M=2!), but you now harvest <strong>${m} tokens per step</strong>—boosting aggregate throughput to <strong>${d.tps} tok/s</strong> (${(d.tps / 42.91).toFixed(1)}&times; faster than B=1)!`;
+      } else {
+        step3Badge.textContent = "Full 64-Row Tile (lm_head 34.28 ms)";
+        step3Badge.className = "pill good mono";
+        step3Callout.innerHTML =
+          "<strong>M = 64 (100% Tile Occupancy):</strong> All 64 rows of the tile are filled with real tokens—zero wasted padding! (<span class='mono'>lm_head</span> measured <strong>34.28 ms</strong>; full-model sweep was measured up to B=32 = 229.55 tok/s.)";
+      }
+
+      renderCharts();
+    }
+
+    function renderCharts() {
+      const latWrap = document.getElementById("latencyBars");
+      const tpsWrap = document.getElementById("tpsBars");
+      latWrap.innerHTML = "";
+      tpsWrap.innerHTML = "";
+
+      const batchList = [1, 2, 4, 8, 16, 32];
+      batchList.forEach(b => {
+        const d = MEASURED[b];
+        const isSel = b === currentM;
+
+        // Latency row
+        const lRow = document.createElement("div");
+        lRow.className = `chart-row ${isSel ? "selected" : ""}`;
+        const lPct = (d.stepMs / 150.0) * 100;
+        const lColor = b === 1 ? "var(--success)" : "var(--warn)";
+        lRow.innerHTML = `
+          <span class="mono" style="font-size:12px;">B = ${b}</span>
+          <div class="bar-track"><div class="bar-fill" style="width:${lPct.toFixed(1)}%;background:${lColor};"></div></div>
+          <span class="mono" style="font-size:12px;text-align:right;">${d.stepMs.toFixed(2)} ms</span>
+        `;
+        lRow.addEventListener("click", () => { currentM = b; renderAll(); });
+        latWrap.appendChild(lRow);
+
+        // Throughput row
+        const tRow = document.createElement("div");
+        tRow.className = `chart-row ${isSel ? "selected" : ""}`;
+        const tPct = (d.tps / 240.0) * 100;
+        const tColor = d.tps < 42.91 ? "var(--err)" : (b === 1 ? "var(--c1)" : "var(--success)");
+        tRow.innerHTML = `
+          <span class="mono" style="font-size:12px;">B = ${b}</span>
+          <div class="bar-track"><div class="bar-fill" style="width:${tPct.toFixed(1)}%;background:${tColor};"></div></div>
+          <span class="mono" style="font-size:12px;text-align:right;">${d.tps.toFixed(2)} tok/s</span>
+        `;
+        tRow.addEventListener("click", () => { currentM = b; renderAll(); });
+        tpsWrap.appendChild(tRow);
+      });
+
+      const d = MEASURED[currentM];
+      document.getElementById("s3StepMs").textContent = d.stepMs ? `${d.stepMs.toFixed(2)} ms` : "~140 ms (est.)";
+      document.getElementById("s3TokStep").textContent = `${currentM} tok/step`;
+      document.getElementById("s3Tps").textContent = d.tps ? `${d.tps.toFixed(2)} tok/s` : `lm_head ${d.lmMs} ms`;
+    }
+
+    // Wire events
+    document.querySelectorAll(".step-tab").forEach(tab => {
+      tab.addEventListener("click", () => setStep(Number(tab.dataset.step)));
+    });
+    document.querySelectorAll(".m-btn").forEach(btn => {
+      btn.addEventListener("click", () => {
+        stopSweep();
+        currentM = Number(btn.dataset.m);
+        renderAll();
+      });
+    });
+    document.getElementById("prevBtn").addEventListener("click", () => {
+      if (currentStep > 1) setStep(currentStep - 1);
+    });
+    document.getElementById("nextBtn").addEventListener("click", () => {
+      if (currentStep < 3) setStep(currentStep + 1);
+    });
+
+    function stopSweep() {
+      if (sweepTimer) {
+        clearInterval(sweepTimer);
+        sweepTimer = null;
+        document.getElementById("playBtn").innerHTML = "&#9654; Auto-Sweep M (1 &rarr; 64)";
+      }
+    }
+
+    document.getElementById("playBtn").addEventListener("click", () => {
+      if (sweepTimer) {
+        stopSweep();
+        return;
+      }
+      const order = [1, 2, 4, 8, 16, 32, 64];
+      let idx = 0;
+      currentM = order[0];
+      renderAll();
+      document.getElementById("playBtn").innerHTML = "&#9724; Stop Sweep";
+      sweepTimer = setInterval(() => {
+        idx = (idx + 1) % order.length;
+        currentM = order[idx];
+        renderAll();
+      }, 1300);
+    });
+
+    setStep(1);
+    renderAll();
+  </script>
+</body>
+</html>

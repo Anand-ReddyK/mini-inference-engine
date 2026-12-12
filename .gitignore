@@ -11,3 +11,11 @@ dist/
 *.safetensors
 *.bin
 .cache/
+
+# Local X post skills & generated post visuals
+.agent/skills/grill-me/
+.agent/skills/grilling/
+.agent/skills/impeccable/
+.agent/skills/x-post/
+.agent/skills/x-visuals/
+study/visuals/x_posts/
