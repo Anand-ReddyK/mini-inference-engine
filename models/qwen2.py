@@ -10,12 +10,14 @@ import torch.nn.functional as F
 from transformers import AutoTokenizer
 
 from engine.kv_cache import ContiguousKVCache
+from engine.paged_kv_cache import PagedKVCache
 from .layers import (
     RotaryEmbedding,
     cached_grouped_query_attention,
     grouped_query_attention,
+    paged_grouped_query_attention,
     rms_norm,
-    swiglu_mlp
+    swiglu_mlp,
 )
 from .qwen_weights import DEFAULT_MODEL_ID, LayerWeights, QwenWeights, load_qwen_weights
 
@@ -160,6 +162,143 @@ class QwenModel:
         
         return self._forward_with_kv(next_token_ids, start_pos=start_pos, kv_cache=kv_cache, compute_logits=True)    
     
+    def _forward_block_paged(
+        self,
+        x: torch.Tensor,
+        layer: LayerWeights,
+        layer_idx: int,
+        cos: torch.Tensor,
+        sin: torch.Tensor,
+        paged_cache: PagedKVCache,
+        block_tables: torch.Tensor,
+        context_lens: torch.Tensor,
+        phys_blocks: torch.Tensor,
+        block_offsets: torch.Tensor,
+        start_positions: torch.Tensor,
+    ) -> torch.Tensor:
+        cfg = self.config
+        normed = rms_norm(x, layer.input_norm, cfg.rms_norm_eps)
+        x = x + paged_grouped_query_attention(
+            normed,
+            layer=layer,
+            cos=cos,
+            sin=sin,
+            paged_cache=paged_cache,
+            layer_idx=layer_idx,
+            block_tables=block_tables,
+            context_lens=context_lens,
+            phys_blocks=phys_blocks,
+            block_offsets=block_offsets,
+            start_positions=start_positions,
+            num_heads=cfg.num_attention_heads,
+            num_kv_heads=cfg.num_key_value_heads,
+            head_dim=cfg.head_dim,
+        )
+        normed = rms_norm(x, layer.post_attn_norm, cfg.rms_norm_eps)
+        x = x + swiglu_mlp(normed, layer=layer)
+        return x
+    
+    @torch.inference_mode()
+    def _forward_with_paged_kv(
+        self,
+        input_ids: torch.Tensor,
+        positions: torch.Tensor,
+        paged_cache: PagedKVCache,
+        block_tables: torch.Tensor,
+        context_lens: torch.Tensor,
+        start_positions: torch.Tensor,
+        compute_logits: bool = True,
+    ) -> torch.Tensor | None:
+        """Shared paged-KV forward loop for chunked prefill and batched decode."""
+        cos, sin = self.rope.get_cos_sin_positions(positions)
+        phys_blocks, block_offsets = paged_cache.compute_slot_mapping(block_tables, positions)
+        h = F.embedding(input_ids, self.weights.embed_tokens)
+
+        for layer_idx, layer in enumerate(self.weights.layers):
+            h = self._forward_block_paged(
+                h,
+                layer=layer,
+                layer_idx=layer_idx,
+                cos=cos,
+                sin=sin,
+                paged_cache=paged_cache,
+                block_tables=block_tables,
+                context_lens=context_lens,
+                phys_blocks=phys_blocks,
+                block_offsets=block_offsets,
+                start_positions=start_positions,
+            )
+
+        if compute_logits:
+            h = rms_norm(h, self.weights.final_norm, self.config.rms_norm_eps)
+            h = h[:, -1:, :]
+            return F.linear(h, self.weights.lm_head)
+
+        return None
+    
+    def prefill_paged(
+        self,
+        input_ids: torch.Tensor,
+        paged_cache: PagedKVCache,
+        seq_id: int,
+        chunk_size: int = 512,
+    ) -> torch.Tensor:
+        """Prefill `[1, T_p]` into pre-allocated paged blocks in chunks and return `[1, 1, V]` logits."""
+        if input_ids.ndim != 2 or input_ids.shape[0] != 1:
+            raise ValueError(f"prefill_paged expects [1, T_p] input_ids, got {tuple(input_ids.shape)}")
+
+        seq = paged_cache.block_manager.get_sequence(seq_id)
+        seq_len = input_ids.shape[1]
+        if seq.context_len != seq_len:
+            raise ValueError(f"seq_id={seq_id} allocated context_len={seq.context_len} != prompt len {seq_len}")
+
+        block_tables, _ = paged_cache.block_manager.build_block_tables([seq_id], device=self.device)
+        logits = None
+        for start in range(0, seq_len, chunk_size):
+            end = min(start + chunk_size, seq_len)
+            active_blocks = (end + paged_cache.block_size - 1) // paged_cache.block_size
+            positions = torch.arange(start, end, device=self.device, dtype=torch.long).unsqueeze(0)
+            start_positions = torch.tensor([start], device=self.device, dtype=torch.int32)
+            ctx_lens = torch.tensor([end], device=self.device, dtype=torch.int32)
+
+            logits = self._forward_with_paged_kv(
+                input_ids[:, start:end],
+                positions=positions,
+                paged_cache=paged_cache,
+                block_tables=block_tables[:, :active_blocks],
+                context_lens=ctx_lens,
+                start_positions=start_positions,
+                compute_logits=(end == seq_len),
+            )
+        assert logits is not None
+        return logits
+    
+    def decode_step_paged(
+        self,
+        next_token_ids: torch.Tensor,
+        positions: torch.Tensor,
+        paged_cache: PagedKVCache,
+        block_tables: torch.Tensor,
+        context_lens: torch.Tensor,
+    ) -> torch.Tensor:
+        """Decode 1 token per sequence `[B, 1]` at per-sequence `positions` (`[B]`) and return `[B, 1, V]`."""
+        if next_token_ids.ndim != 2 or next_token_ids.shape[1] != 1:
+            raise ValueError(f"decode_step_paged expects [B, 1] token IDs, got {tuple(next_token_ids.shape)}")
+
+        bsz = next_token_ids.shape[0]
+        if positions.shape != (bsz,) or context_lens.shape != (bsz,) or block_tables.shape[0] != bsz:
+            raise ValueError("Batch size mismatch across next_token_ids, positions, block_tables, and context_lens")
+
+        return self._forward_with_paged_kv(
+            next_token_ids,
+            positions=positions,
+            paged_cache=paged_cache,
+            block_tables=block_tables,
+            context_lens=context_lens,
+            start_positions=positions.to(torch.int32),
+            compute_logits=True,
+        )
+
 
 def _inspect_prompt(
         model: QwenModel,
@@ -231,6 +370,118 @@ def _check_kv_equivalence(model: QwenModel, tokenizer: AutoTokenizer, steps: int
     print("Stateless vs KV-cached greedy equivalence: PASS")
 
 
+def _check_paged_equivalence(model: QwenModel, tokenizer: AutoTokenizer, steps: int = 16) -> None:
+    """Verify PagedKVCache matches ContiguousKVCache for both single-stream and heterogeneous [2, 1] decode."""
+    raw_prompts = [
+        "The three primary colors are",
+        tokenizer.apply_chat_template(
+            [{"role": "user", "content": "Explain in two sentences why GPUs excel at matrix multiplication and how tensor parallelism helps."}],
+            tokenize=False,
+            add_generation_prompt=True,
+        ),
+    ]
+    encoded = [
+        tokenizer.encode(p, add_special_tokens=False)
+        for p in raw_prompts
+    ]
+
+    # Reference: independent single-stream ContiguousKVCache runs for each prompt.
+    ref_tokens: list[list[int]] = [[], []]
+    ref_logits: list[list[torch.Tensor]] = [[], []]
+    for idx, prompt_ids in enumerate(encoded):
+        kv_contig = ContiguousKVCache.from_config(model.config, batch_size=1, max_seq_len=len(prompt_ids) + steps)
+        logits = model.prefill(torch.tensor([prompt_ids], device=model.device, dtype=torch.long), kv_contig)
+        for step in range(steps):
+            ref_logits[idx].append(logits[0, -1].float())
+            next_id = int(torch.argmax(logits[0, -1]).item())
+            ref_tokens[idx].append(next_id)
+            if step + 1 < steps:
+                logits = model.decode_step(
+                    torch.tensor([[next_id]], device=model.device, dtype=torch.long),
+                    start_pos=len(prompt_ids) + step,
+                    kv_cache=kv_contig,
+                )
+
+    # Paged test: both sequences share one PagedKVCache (interleaved non-contiguous blocks).
+    paged_cache = PagedKVCache.from_config(model.config, num_blocks=32, block_size=16)
+    bm = paged_cache.block_manager
+
+    # Part A: Single-sequence parity across 16-token boundaries (using prompt 1).
+    bm.allocate_sequence(seq_id=0, num_tokens=len(encoded[1]))
+    logits_s = model.prefill_paged(
+        torch.tensor([encoded[1]], device=model.device, dtype=torch.long), paged_cache, seq_id=0
+    )
+    print(f"\n[Paged Single-Stream Parity: prompt={len(encoded[1])} tokens, steps={steps}]")
+    for step in range(steps):
+        diff = (logits_s[0, -1].float() - ref_logits[1][step]).abs()
+        tok = int(torch.argmax(logits_s[0, -1]).item())
+        assert tok == ref_tokens[1][step], f"Single-stream mismatch at step {step}: {tok} vs {ref_tokens[1][step]}"
+        if step + 1 < steps:
+            pos, _ = bm.append_slots(seq_id=0, num_new_tokens=1)
+            bt, ctx = bm.build_block_tables([0], device=model.device)
+            logits_s = model.decode_step_paged(
+                torch.tensor([[tok]], device=model.device, dtype=torch.long),
+                positions=torch.tensor([pos], device=model.device, dtype=torch.long),
+                paged_cache=paged_cache,
+                block_tables=bt,
+                context_lens=ctx,
+            )
+    print(
+        f"  16/16 tokens match | final block_table={bm.get_sequence(0).block_table} | "
+        f"last max_logit_diff={diff.max().item():.5f}"
+    )
+    bm.free_sequence(0)
+
+    # Part B: Heterogeneous [2, 1] batched decode across differing prompt lengths & block counts.
+    bm.allocate_sequence(seq_id=10, num_tokens=len(encoded[0]))
+    bm.allocate_sequence(seq_id=20, num_tokens=len(encoded[1]))
+    logits_a = model.prefill_paged(
+        torch.tensor([encoded[0]], device=model.device, dtype=torch.long), paged_cache, seq_id=10
+    )
+    logits_b = model.prefill_paged(
+        torch.tensor([encoded[1]], device=model.device, dtype=torch.long), paged_cache, seq_id=20
+    )
+    cur_logits = torch.cat((logits_a, logits_b), dim=0)  # [2, 1, V]
+
+    print(
+        f"\n[Heterogeneous Batched Paged Decode: lens=({len(encoded[0])}, {len(encoded[1])}), steps={steps}]"
+    )
+    max_batch_diff = 0.0
+    for step in range(steps):
+        next_ids = []
+        for idx, seq_id in enumerate((10, 20)):
+            diff = (cur_logits[idx, -1].float() - ref_logits[idx][step]).abs()
+            max_batch_diff = max(max_batch_diff, float(diff.max().item()))
+            tok = int(torch.argmax(cur_logits[idx, -1]).item())
+            assert tok == ref_tokens[idx][step], (
+                f"Batched mismatch seq={seq_id} step={step}: {tok} vs {ref_tokens[idx][step]}"
+            )
+            next_ids.append(tok)
+
+        if step + 1 < steps:
+            pos_a, _ = bm.append_slots(seq_id=10, num_new_tokens=1)
+            pos_b, _ = bm.append_slots(seq_id=20, num_new_tokens=1)
+            bt, ctx = bm.build_block_tables([10, 20], device=model.device)
+            cur_logits = model.decode_step_paged(
+                torch.tensor([[next_ids[0]], [next_ids[1]]], device=model.device, dtype=torch.long),
+                positions=torch.tensor([pos_a, pos_b], device=model.device, dtype=torch.long),
+                paged_cache=paged_cache,
+                block_tables=bt,
+                context_lens=ctx,
+            )
+
+    stats = bm.fragmentation_stats()
+    print(f"  Seq 10 ({bm.get_sequence(10).context_len} tok) blocks: {bm.get_sequence(10).block_table}")
+    print(f"  Seq 20 ({bm.get_sequence(20).context_len} tok) blocks: {bm.get_sequence(20).block_table}")
+    print(f"  Seq 10 text: {tokenizer.decode(ref_tokens[0], skip_special_tokens=True)!r}")
+    print(f"  Seq 20 text: {tokenizer.decode(ref_tokens[1], skip_special_tokens=True)!r}")
+    print(
+        f"  Pool stats : {stats['allocated_blocks']}/{stats['total_blocks']} blocks | "
+        f"wasted={stats['wasted_slots']} slots ({stats['internal_frag_pct']:.2f}%) | "
+        f"max_logit_diff={max_batch_diff:.5f}"
+    )
+    print("Paged single-stream & heterogeneous batched equivalence: PASS")
+
 
 
 def main() -> None:
@@ -246,6 +497,11 @@ def main() -> None:
         action="store_true",
         help="Compare KV-cached prefill/decode_step logits and tokens against stateless forward().",
     )
+    parser.add_argument(
+        "--check-paged-equivalence",
+        action="store_true",
+        help="Compare PagedKVCache single-stream and heterogeneous [2, 1] decode against ContiguousKVCache.",
+    )
     args = parser.parse_args()
 
     weights, model_dir = load_qwen_weights(args.model_id)
@@ -254,7 +510,9 @@ def main() -> None:
 
     torch.cuda.reset_peak_memory_stats()
     
-    if args.check_kv_equivalence:
+    if args.check_paged_equivalence:
+        _check_paged_equivalence(model, tokenizer)
+    elif args.check_kv_equivalence:
         _check_kv_equivalence(model, tokenizer)
     else:
     
