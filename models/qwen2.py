@@ -9,6 +9,9 @@ import torch
 import torch.nn.functional as F
 from transformers import AutoTokenizer
 
+from kernels.linear import linear_fp16, set_skinny_gemm_enabled
+from kernels.skinny_gemm import warmup_extension
+
 from engine.kv_cache import ContiguousKVCache
 from engine.paged_kv_cache import PagedKVCache
 from .layers import (
@@ -232,7 +235,7 @@ class QwenModel:
         if compute_logits:
             h = rms_norm(h, self.weights.final_norm, self.config.rms_norm_eps)
             h = h[:, -1:, :]
-            return F.linear(h, self.weights.lm_head)
+            return linear_fp16(h, self.weights.lm_head)
 
         return None
     
@@ -483,6 +486,91 @@ def _check_paged_equivalence(model: QwenModel, tokenizer: AutoTokenizer, steps: 
     print("Paged single-stream & heterogeneous batched equivalence: PASS")
 
 
+def _check_skinny_parity(model: QwenModel, tokenizer) -> None:
+    """Verify Skinny-M CUDA kernel logit & greedy parity vs cuBLAS F.linear across B=2, 4, 8, 16."""
+    from engine.paged_kv_cache import PagedKVCache
+
+    warmup_extension()
+    base_prompts = [
+        "Explain KV cache in one sentence.",
+        "What is the capital of France?",
+        "Write a short haiku about GPUs.",
+        "What is 2 + 2? Answer:",
+    ]
+    steps = 16
+
+    for bsz in (2, 4, 8, 16):
+        prompts = [base_prompts[i % len(base_prompts)] for i in range(bsz)]
+        encoded = [tokenizer.encode(p, add_special_tokens=False) for p in prompts]
+
+        def _run_teacher_forced(
+            use_skinny: bool,
+            forced_tokens: list[list[int]] | None = None,
+        ) -> tuple[list[list[int]], list[torch.Tensor]]:
+            set_skinny_gemm_enabled(use_skinny)
+            cache = PagedKVCache.from_config(model.config, num_blocks=128, device=model.device)
+            bm = cache.block_manager
+            seq_ids = list(range(bsz))
+            next_tokens: list[int] = []
+            step_logits: list[torch.Tensor] = []
+
+            for i, (sid, toks) in enumerate(zip(seq_ids, encoded)):
+                bm.allocate_sequence(sid, len(toks))
+                inp = torch.tensor([toks], device=model.device, dtype=torch.long)
+                logits = model.prefill_paged(inp, cache, seq_id=sid)
+                step_logits_prefill = logits[:, -1, :]
+                tok = int(torch.argmax(step_logits_prefill[0], dim=-1).item())
+                next_tokens.append(forced_tokens[i][0] if forced_tokens else tok)
+
+            generated = [[t] for t in next_tokens]
+            for s in range(steps - 1):
+                for sid in seq_ids:
+                    bm.append_slots(sid, 1)
+                tok_tensor = torch.tensor([[t] for t in next_tokens], device=model.device, dtype=torch.long)
+                bt, ctx = bm.build_block_tables(seq_ids, device=model.device)
+                logits = model.decode_step_paged(
+                    tok_tensor,
+                    positions=ctx - 1,
+                    paged_cache=cache,
+                    block_tables=bt,
+                    context_lens=ctx,
+                )
+                step_logits.append(logits[:, -1, :])
+                argmax_tokens = torch.argmax(logits[:, -1, :], dim=-1).tolist()
+                next_tokens = [
+                    forced_tokens[i][s + 1] if forced_tokens else int(argmax_tokens[i])
+                    for i in range(bsz)
+                ]
+                for i, t in enumerate(argmax_tokens):
+                    generated[i].append(int(t))
+            return generated, step_logits
+
+        ref_tokens, ref_logits_list = _run_teacher_forced(False)
+        skinny_tokens, skinny_logits_list = _run_teacher_forced(True, forced_tokens=ref_tokens)
+
+        worst_logit_diff = max(
+            (r - s).abs().max().item() for r, s in zip(ref_logits_list, skinny_logits_list)
+        )
+        assert worst_logit_diff < 0.25, f"B={bsz}: worst_logit_diff={worst_logit_diff:.5f} >= 0.25"
+
+        # Any greedy argmax difference must come from a near-tie (< 0.05 logit margin).
+        tie_flips = 0
+        for s in range(steps - 1):
+            for i in range(bsz):
+                if ref_tokens[i][s + 1] != skinny_tokens[i][s + 1]:
+                    top2 = torch.topk(ref_logits_list[s][i], 2).values
+                    margin = (top2[0] - top2[1]).item()
+                    assert margin < 0.05, f"B={bsz} seq={i} step={s+1}: non-tie mismatch (margin={margin:.4f})"
+                    tie_flips += 1
+
+        print(
+            f"[PASS] B={bsz:<2} | {steps} steps teacher-forced | "
+            f"worst_logit_diff={worst_logit_diff:.5f} | tie_flips={tie_flips}"
+        )
+
+    set_skinny_gemm_enabled(True)
+    print("Skinny-M end-to-end model parity: PASS")
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Verify Qwen2.5 forward pass logits.")
@@ -502,6 +590,11 @@ def main() -> None:
         action="store_true",
         help="Compare PagedKVCache single-stream and heterogeneous [2, 1] decode against ContiguousKVCache.",
     )
+    parser.add_argument(
+        "--check-skinny-parity",
+        action="store_true",
+        help="Run end-to-end model parity check between Skinny-M and cuBLAS F.linear.",
+    )
     args = parser.parse_args()
 
     weights, model_dir = load_qwen_weights(args.model_id)
@@ -509,8 +602,9 @@ def main() -> None:
     model = QwenModel(weights)
 
     torch.cuda.reset_peak_memory_stats()
-    
-    if args.check_paged_equivalence:
+    if args.check_skinny_parity:
+        _check_skinny_parity(model, tokenizer)
+    elif args.check_paged_equivalence:
         _check_paged_equivalence(model, tokenizer)
     elif args.check_kv_equivalence:
         _check_kv_equivalence(model, tokenizer)

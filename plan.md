@@ -60,6 +60,7 @@ A progressive, from-scratch AI inference engine built to master low-level LLM se
 - **What we build:**
   - Custom `nvcc` CUDA C++ skinny-M `FP16` matmul kernel (`2 <= M <= 16`) using vectorized `half2` weight loads, `M` register accumulators per thread, and warp-shuffle reductions, compiled for `sm_75` via `torch.utils.cpp_extension`.
   - Clean dispatch hook in `Linear` projections (`q/k/v/o_proj`, `gate/up/down_proj`, `lm_head`) routing `2 <= M <= 16` to the skinny-M kernel while keeping `cuBLAS` for `M = 1` (`GEMV`) and `M >= 17` / prefill.
+  - **Verified CUDA build setup (already installed — do not reinstall):** `/usr/local/cuda/bin/nvcc` (`12.9.86`) + isolated `GCC 14.4.0` host compiler at `/home/anand004/.local/opt/cuda-gcc14/bin/x86_64-conda-linux-gnu-g++` (needed because Fedora 45's system `GCC 16` headers fail in `nvcc 12.9`). Pass `TORCH_CUDA_ARCH_LIST="7.5"`, `CXX=/home/anand004/.local/opt/cuda-gcc14/bin/x86_64-conda-linux-gnu-g++`, `PATH=/usr/local/cuda/bin:$PATH`, and `extra_cuda_cflags=['-O3', '-arch=sm_75', '-ccbin', '/home/anand004/.local/opt/cuda-gcc14/bin/x86_64-conda-linux-gnu-g++']` to `torch.utils.cpp_extension`.
 - **What you learn:** Why `cuBLAS` small-`M` heuristics hurt non-Tensor-Core decode, how inference engines (`llama.cpp` `mmvq`, `Marlin`, `ExLlama`) write skinny-M kernels that read each weight once across `M` batch rows, and how to validate custom CUDA kernel numerical parity.
 - **Runnable outcome:** Parity check passing against `F.linear` and `--profile-batch` showing smooth `B = 2..16` step latency instead of the `~140 ms` `cuBLAS` cliff.
 
@@ -109,6 +110,7 @@ A progressive, from-scratch AI inference engine built to master low-level LLM se
 - **What we build:**
   - Kernel 1: **PagedAttention decode kernel** — reads non-contiguous KV blocks directly using the block table in thread-block SRAM/registers (no full contiguous gather tensor).
   - Kernel 2: **Fused INT4 GEMV decode kernel** — unpacks `uint8` weights on the fly in registers and accumulates dot products without materializing an `fp16` weight matrix.
+  - **CUDA toolchain (already configured in M4.5):** Use `/usr/local/cuda/bin/nvcc` (`12.9.86`) with `-ccbin /home/anand004/.local/opt/cuda-gcc14/bin/x86_64-conda-linux-gnu-g++` and `CXX=/home/anand004/.local/opt/cuda-gcc14/bin/x86_64-conda-linux-gnu-g++` (`-arch=sm_75`).
 - **What you learn:** CUDA thread/warp/block mapping, coalesced global memory reads, shared memory reductions, and profiling kernel speedup vs. PyTorch eager ops.
 - **Runnable outcome:** Side-by-side latency & TPOT benchmark (PyTorch baseline vs. custom CUDA `sm_75` kernels).
 

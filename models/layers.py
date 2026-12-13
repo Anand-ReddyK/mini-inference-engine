@@ -7,6 +7,8 @@ import math
 import torch
 import torch.nn.functional as F
 
+from kernels.linear import linear_fp16
+
 from engine.kv_cache import ContiguousKVCache
 from engine.paged_kv_cache import PagedKVCache
 from .qwen_weights import LayerWeights
@@ -226,9 +228,9 @@ def paged_grouped_query_attention(
     gqa_group_size = num_heads // num_kv_heads
 
     # 1. Project Q, K, V for the incoming `seq_len` tokens.
-    q = F.linear(x, layer.q_proj, layer.q_bias)
-    k = F.linear(x, layer.k_proj, layer.k_bias)
-    v = F.linear(x, layer.v_proj, layer.v_bias)
+    q = linear_fp16(x, layer.q_proj, layer.q_bias)
+    k = linear_fp16(x, layer.k_proj, layer.k_bias)
+    v = linear_fp16(x, layer.v_proj, layer.v_bias)
 
     q = q.view(bsz, seq_len, num_heads, head_dim).transpose(1, 2)       # [B, H_q, S, d]
     k = k.view(bsz, seq_len, num_kv_heads, head_dim).transpose(1, 2)    # [B, H_kv, S, d]
@@ -270,7 +272,7 @@ def paged_grouped_query_attention(
 
     # 7. Merge heads and project back to hidden_size.
     attn_out = attn_out.transpose(1, 2).contiguous().view(bsz, seq_len, hidden_size)
-    return F.linear(attn_out, layer.o_proj)
+    return linear_fp16(attn_out, layer.o_proj)
     
 
 
@@ -278,7 +280,7 @@ def paged_grouped_query_attention(
 
 def swiglu_mlp(x: torch.Tensor, layer: LayerWeights) -> torch.Tensor:
     """SwiGLU feed_forward network: down(silu(gate(x)) * up(x))."""
-    gate = F.linear(x, layer.gate_proj)
-    up = F.linear(x, layer.up_proj)
-    return F.linear(F.silu(gate) * up, layer.down_proj)
+    gate = linear_fp16(x, layer.gate_proj)
+    up = linear_fp16(x, layer.up_proj)
+    return linear_fp16(F.silu(gate) * up, layer.down_proj)
         

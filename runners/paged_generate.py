@@ -18,8 +18,8 @@ from models.qwen_weights import DEFAULT_MODEL_ID, load_qwen_weights
 from runners.naive_generate import _stop_token_ids
 
 DEFAULT_PROMPTS = [
-    # "What is 2+2? Answer with just the number.",
-    # "Name the four seasons in one short sentence.",
+    "What is 2+2? Answer with just the number.",
+    "Name the four seasons in one short sentence.",
     "Explain in 3 sentences why GPUs excel at matrix multiplication.",
     "List 4 key differences between CPU and GPU architectures with brief explanations.",
 ]
