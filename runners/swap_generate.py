@@ -10,6 +10,7 @@ import time
 import torch
 from transformers import AutoTokenizer
 
+from engine.block_manager import OutOfKVBlocksError
 from engine.paged_kv_cache import PagedKVCache
 from engine.preemption import PreemptionManager, PreemptionStats
 from engine.sampler import sample_next_token
@@ -436,6 +437,189 @@ def benchmark_swap_vs_unconstrained(
     )
 
 
+def benchmark_capped_oom_sweep(
+    model: QwenModel,
+    tokenizer: AutoTokenizer,
+    num_blocks: int = 80,
+    host_blocks: int = 512,
+    headroom_blocks: int = 2,
+    max_new_tokens: int = 128,
+    batch_sizes: tuple[int, ...] = (2, 4, 6, 8, 10, 12),
+) -> None:
+    """Compare Paged (OOMs past pool cap) vs. Swapped survival under identical GPU block caps."""
+    # Cycle longer prompts (~11 blocks each at 128 tok) so pool demand scales steadily with B.
+    long_prompts = DEFAULT_SWAP_PROMPTS[2:]
+    pool_mib = (num_blocks * 196_608) / (1024**2)
+
+    print(
+        f"\n[Fair Capped-VRAM Survival Sweep: GPU cap={num_blocks} blocks ({pool_mib:.2f} MiB, "
+        f"{num_blocks * 16} slots), max_new_tokens={max_new_tokens}]"
+    )
+    print(
+        f"{'Batch':>5} | {'Demand':>8} | {'Paged Status':>14} | {'Paged tok/s':>11} | "
+        f"{'Swap Status':>12} | {'Preempts':>8} | {'DMA ms':>8} | {'Swap tok/s':>10}"
+    )
+    print("-" * 96)
+
+    for bsz in batch_sizes:
+        prompts = [long_prompts[i % len(long_prompts)] for i in range(bsz)]
+
+        # 1. Pure PagedKVCache capped to the exact same `num_blocks`.
+        paged_cache = PagedKVCache.from_config(
+            model.config, num_blocks=num_blocks, block_size=16, device=model.device
+        )
+        paged_status = "OK"
+        paged_tok_s_str = "-"
+        try:
+            paged_rep = generate_paged_batch(
+                model, tokenizer, paged_cache, prompts=prompts, max_new_tokens=max_new_tokens
+            )
+            paged_status = f"OK ({bsz}/{bsz})"
+            paged_gen = sum(len(r.generated_ids) for r in paged_rep.results)
+            paged_ms = sum(paged_rep.decode_step_times_ms)
+            paged_tok_s = (paged_gen / (paged_ms / 1000.0)) if paged_ms > 0 else 0.0
+            paged_tok_s_str = f"{paged_tok_s:8.2f}"
+        except OutOfKVBlocksError:
+            paged_status = "OOM (crashed)"
+        finally:
+            del paged_cache
+            torch.cuda.empty_cache()
+
+        # 2. Swapping PagedKVCache under the exact same GPU block cap.
+        tight_cache = PagedKVCache.from_config(
+            model.config, num_blocks=num_blocks, block_size=16, device=model.device
+        )
+        swap_mgr = SwapManager.from_gpu_cache(tight_cache, num_host_blocks=host_blocks)
+        swap_rep = generate_with_swapping(
+            model,
+            tokenizer,
+            tight_cache,
+            swap_mgr,
+            prompts=prompts,
+            max_new_tokens=max_new_tokens,
+            headroom_blocks=headroom_blocks,
+        )
+        swap_gen = sum(len(r.generated_ids) for r in swap_rep.results)
+        swap_tok_s = (swap_gen / (swap_rep.decode_wall_ms / 1000.0)) if swap_rep.decode_wall_ms > 0 else 0.0
+        dma_ms = swap_rep.swap_stats.swap_out_ms + swap_rep.swap_stats.swap_in_ms
+        demand_str = f"{swap_rep.peak_total_kv_blocks:>3d} blks"
+        print(
+            f"{bsz:>5} | {demand_str:>8} | {paged_status:>14} | {paged_tok_s_str:>11} | "
+            f"{f'OK ({bsz}/{bsz})':>12} | {swap_rep.preemption_stats.preemptions:>8} | "
+            f"{dma_ms:>7.2f} | {swap_tok_s:>10.2f}"
+        )
+        del tight_cache, swap_mgr
+        torch.cuda.empty_cache()
+
+
+def benchmark_swap_context_scaling(
+    model: QwenModel,
+    batch_size: int = 4,
+    context_lengths: tuple[int, ...] = (128, 256, 512, 1024, 2048),
+    iters: int = 10,
+) -> None:
+    """
+    Isolate pure PCIe swap throughput degradation across context lengths with `batch_size`
+    held constant (zero batch-shrink penalty).
+    """
+    print(
+        f"\n[Pure Swap Overhead vs. Context Length (Fixed B={batch_size}, iters={iters})]"
+    )
+    print(
+        f"{'Ctx T':>6} | {'Blks (MiB)':>14} | {'In-VRAM ms (tok/s)':>19} | "
+        f"{'H2D ms':>7} | {'+H2D ms (tok/s, slowdown)':>26} | "
+        f"{'D2H+H2D':>7} | {'+RT ms (tok/s, slowdown)':>25}"
+    )
+    print("-" * 120)
+
+    ev_start = torch.cuda.Event(enable_timing=True)
+    ev_end = torch.cuda.Event(enable_timing=True)
+
+    for ctx_len in context_lengths:
+        blocks_per_seq = (ctx_len + 15) // 16
+        total_blocks = batch_size * blocks_per_seq
+        gpu_cache = PagedKVCache.from_config(
+            model.config, num_blocks=total_blocks, block_size=16, device=model.device
+        )
+        gpu_cache.pool.normal_()
+        swap_mgr = SwapManager.from_gpu_cache(gpu_cache, num_host_blocks=total_blocks)
+        bm = gpu_cache.block_manager
+
+        seq_ids = list(range(batch_size))
+        all_gpu_blocks: list[int] = []
+        for sid in seq_ids:
+            seq = bm.allocate_sequence(sid, ctx_len)
+            all_gpu_blocks.extend(seq.block_table)
+
+        block_tables, context_lens = bm.build_block_tables(seq_ids, device=model.device)
+        positions = torch.full((batch_size,), ctx_len - 1, device=model.device, dtype=torch.long)
+        next_tokens = torch.ones((batch_size, 1), device=model.device, dtype=torch.long)
+
+        # Warmup compute + PCIe paths.
+        for _ in range(3):
+            _ = model.decode_step_paged(next_tokens, positions, gpu_cache, block_tables, context_lens)
+            h_warm = swap_mgr.swap_out(gpu_cache, all_gpu_blocks, sync=True)
+            swap_mgr.swap_in(gpu_cache, h_warm, all_gpu_blocks, free_host=True, sync=True)
+        torch.cuda.synchronize()
+
+        # 1. Pure In-VRAM decode step (baseline).
+        ev_start.record()
+        for _ in range(iters):
+            _ = model.decode_step_paged(next_tokens, positions, gpu_cache, block_tables, context_lens)
+        ev_end.record()
+        ev_end.synchronize()
+        vram_ms = ev_start.elapsed_time(ev_end) / iters
+        vram_tok_s = (batch_size * 1000.0) / vram_ms
+
+        # 2. Swap-In (H2D) + Decode step (restoring context from CPU RAM at fixed B).
+        staged_host = swap_mgr.swap_out(gpu_cache, all_gpu_blocks, sync=True)
+        h2d_start = swap_mgr.stats().swap_in_ms
+        ev_start.record()
+        for _ in range(iters):
+            swap_mgr.swap_in(
+                gpu_cache, staged_host, all_gpu_blocks, free_host=False, sync=True
+            )
+            _ = model.decode_step_paged(next_tokens, positions, gpu_cache, block_tables, context_lens)
+        ev_end.record()
+        ev_end.synchronize()
+        with_h2d_ms = ev_start.elapsed_time(ev_end) / iters
+        h2d_only_ms = (swap_mgr.stats().swap_in_ms - h2d_start) / iters
+        h2d_tok_s = (batch_size * 1000.0) / with_h2d_ms
+        h2d_slowdown = with_h2d_ms / vram_ms
+        swap_mgr.free_host_blocks(staged_host)
+
+        # 3. Full Round-Trip (D2H + H2D) + Decode step.
+        rt_out_start = swap_mgr.stats().swap_out_ms
+        rt_in_start = swap_mgr.stats().swap_in_ms
+        ev_start.record()
+        for _ in range(iters):
+            hids = swap_mgr.swap_out(gpu_cache, all_gpu_blocks, sync=True)
+            swap_mgr.swap_in(gpu_cache, hids, all_gpu_blocks, free_host=True, sync=True)
+            _ = model.decode_step_paged(next_tokens, positions, gpu_cache, block_tables, context_lens)
+        ev_end.record()
+        ev_end.synchronize()
+        with_rt_ms = ev_start.elapsed_time(ev_end) / iters
+        st_now = swap_mgr.stats()
+        rt_dma_ms = ((st_now.swap_out_ms - rt_out_start) + (st_now.swap_in_ms - rt_in_start)) / iters
+        rt_tok_s = (batch_size * 1000.0) / with_rt_ms
+        rt_slowdown = with_rt_ms / vram_ms
+
+        size_mib = (total_blocks * gpu_cache.bytes_per_block()) / (1024**2)
+        print(
+            f"{ctx_len:>6} | {f'{total_blocks} ({size_mib:.1f}M)':>14} | "
+            f"{f'{vram_ms:5.2f} ({vram_tok_s:6.1f})':>19} | "
+            f"{h2d_only_ms:>7.2f} | "
+            f"{f'{with_h2d_ms:5.2f} ({h2d_tok_s:5.1f}, {h2d_slowdown:.2f}x)':>26} | "
+            f"{rt_dma_ms:>7.2f} | "
+            f"{f'{with_rt_ms:5.2f} ({rt_tok_s:5.1f}, {rt_slowdown:.2f}x)':>25}"
+        )
+
+        for sid in seq_ids:
+            bm.free_sequence(sid)
+        del gpu_cache, swap_mgr
+        torch.cuda.empty_cache()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Oversubscribed paged KV runner with CPU RAM swapping.")
     parser.add_argument("--model-id", default=DEFAULT_MODEL_ID)
@@ -445,12 +629,37 @@ def main() -> None:
     parser.add_argument("--headroom-blocks", type=int, default=2, help="Free-block hysteresis for swap-in.")
     parser.add_argument("--max-new-tokens", type=int, default=128)
     parser.add_argument("--compare-unconstrained", action="store_true")
+    parser.add_argument("--compare-oom-sweep", action="store_true")
+    parser.add_argument("--batch-sizes", type=int, nargs="+", default=None)
+    parser.add_argument("--profile-swap-context", action="store_true")
+    parser.add_argument("--swap-batch-size", type=int, default=4)
+    parser.add_argument("--context-lengths", type=int, nargs="+", default=None)
     args = parser.parse_args()
 
     weights, model_dir = load_qwen_weights(args.model_id)
     tokenizer = AutoTokenizer.from_pretrained(Path(model_dir), local_files_only=True)
     model = QwenModel(weights)
     prompts = args.prompts if args.prompts is not None else DEFAULT_SWAP_PROMPTS
+
+    if args.compare_oom_sweep:
+        benchmark_capped_oom_sweep(
+            model,
+            tokenizer,
+            num_blocks=args.num_blocks,
+            host_blocks=args.host_blocks,
+            headroom_blocks=args.headroom_blocks,
+            max_new_tokens=args.max_new_tokens,
+            batch_sizes=tuple(args.batch_sizes) if args.batch_sizes else (2, 4, 6, 8, 10, 12),
+        )
+        return
+
+    if args.profile_swap_context:
+        benchmark_swap_context_scaling(
+            model,
+            batch_size=args.swap_batch_size,
+            context_lengths=tuple(args.context_lengths) if args.context_lengths else (128, 256, 512, 1024, 2048),
+        )
+        return
 
     if args.compare_unconstrained:
         benchmark_swap_vs_unconstrained(

@@ -99,6 +99,17 @@
     - `Unconstrained`: `778` toks in `3,110.02 ms` (**`250.16 agg tok/s`**), `Peak VRAM = 1,060.2 MiB`.
     - `Swapping`: `778` toks in `4,442.97 ms` (**`175.11 agg tok/s`**), `Peak VRAM = 972.6 MiB` (`-87.6 MiB`), `Greedy matches = 7/8`.
     - **Key Systems Insight:** PCIe DMA itself cost only **`0.85 ms` (`0.02%`)**; the `~1.33 s` (`250.16 -> 175.11 tok/s`) throughput drop came from **`45` extra serial decode steps (`172` vs. `~127`)** at small batch size (`B=1..2`) after `seq 6` & `seq 7` were parked while `seq 2..5` finished—directly motivating Milestone 6's continuous batching scheduler (admitting/restoring sequences into active batches ASAP to preserve high `B` batch efficiency).
+  - **Fair Capped-VRAM OOM Sweep (`--compare-oom-sweep --num-blocks 80` [`15.00 MiB`, `1,280` slots], `B = 2..12`):**
+    - `B=2..6` (`22..66` blks): Both Paged and Swapping pass (`83.61 -> 235.95` vs. `82.10 -> 228.45 agg tok/s`, `0` preempts).
+    - `B=8` (`87` blks): Paged **`OOM (crashed)`** | Swapping **`OK (8/8)`** (`1` preempt, `0.41 ms` DMA, **`293.02 tok/s`**).
+    - `B=10` (`104` blks): Paged **`OOM (crashed)`** | Swapping **`OK (10/10)`** (`3` preempts, `1.05 ms` DMA, **`298.80 tok/s`**).
+    - `B=12` (`119` blks, `1.49×` oversubscribed): Paged **`OOM (crashed)`** | Swapping **`OK (12/12)`** (`7` preempts, `2.23 ms` DMA, **`313.80 tok/s`**).
+  - **Pure Swap Overhead vs. Context Length at Fixed `B=4` (`--profile-swap-context --swap-batch-size 4`, zero batch-shrink penalty):**
+    - `T=128` (`32` blks, `6.0 MiB`): In-VRAM `23.68 ms (168.9 tok/s)` | `H2D 0.58 ms` (`24.49 ms`, `163.3 tok/s`, **`1.03×`**) | `D2H+H2D 1.14 ms` (`26.64 ms`, `150.2 tok/s`, **`1.12×`**).
+    - `T=256` (`64` blks, `12.0 MiB`): In-VRAM `23.56 ms (169.8 tok/s)` | `H2D 1.13 ms` (`25.29 ms`, `158.2 tok/s`, **`1.07×`**) | `D2H+H2D 2.19 ms` (`26.03 ms`, `153.7 tok/s`, **`1.10×`**).
+    - `T=512` (`128` blks, `24.0 MiB`): In-VRAM `23.69 ms (168.9 tok/s)` | `H2D 2.27 ms` (`25.73 ms`, `155.5 tok/s`, **`1.09×`**) | `D2H+H2D 4.35 ms` (`28.07 ms`, `142.5 tok/s`, **`1.19×`**).
+    - `T=1024` (`256` blks, `48.0 MiB`): In-VRAM `23.49 ms (170.3 tok/s)` | `H2D 4.55 ms` (`28.24 ms`, `141.6 tok/s`, **`1.20×`**) | `D2H+H2D 8.69 ms` (`32.68 ms`, `122.4 tok/s`, **`1.39×`**).
+    - `T=2048` (`512` blks, `96.0 MiB`): In-VRAM `24.91 ms (160.6 tok/s)` | `H2D 9.05 ms` (`34.20 ms`, `117.0 tok/s`, **`1.37×`**) | `D2H+H2D 17.52 ms` (`42.87 ms`, `93.3 tok/s`, **`1.72×`**).
 
 ---
 
