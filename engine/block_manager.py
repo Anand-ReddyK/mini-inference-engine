@@ -122,6 +122,36 @@ class BlockManager:
         
         seq.context_len = new_len
         return start_pos, seq
+
+    def blocks_needed_for_append(self, seq_id: int, num_new_tokens: int = 1) -> int:
+        """Return additional physical GPU blocks needed to append `num_new_tokens`."""
+        if num_new_tokens < 0:
+            raise ValueError(f"num_new_tokens must be non-negative, got {num_new_tokens}")
+        seq = self.get_sequence(seq_id)
+        return max(0, self._blocks_needed(seq.context_len + num_new_tokens) - len(seq.block_table))
+
+    def restore_sequence(
+        self,
+        seq_id: int,
+        num_blocks: int,
+        context_len: int,
+    ) -> SequenceBlocks:
+        """Allocate `num_blocks` fresh GPU blocks for a swapped sequence returning from host RAM."""
+        if seq_id in self._sequences:
+            raise ValueError(f"seq_id={seq_id} is already registered")
+        if context_len < 0:
+            raise ValueError(f"context_len must be non-negative, got {context_len}")
+
+        expected_blocks = self._blocks_needed(context_len)
+        if num_blocks != expected_blocks:
+            raise ValueError(
+                f"num_blocks={num_blocks} does not match context_len={context_len} (expected {expected_blocks})"
+            )
+
+        blocks = self.allocator.allocate(num_blocks)
+        seq = SequenceBlocks(seq_id=seq_id, block_table=blocks, context_len=context_len)
+        self._sequences[seq_id] = seq
+        return seq
     
     def free_sequence(self, seq_id: int) -> None:
         """Immediately reclaim all physical blocks held by `seq_id`."""
